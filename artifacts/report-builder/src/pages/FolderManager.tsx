@@ -33,6 +33,15 @@ interface FolderConfig {
 
 interface FolderFile { name: string; size: number; mtime: string; }
 
+interface ScheduledSyncEntry {
+  id: number;
+  ok: boolean;
+  inserted: number | null;
+  file: string | null;
+  error: string | null;
+  created_at: string;
+}
+
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
 async function api(method: string, path: string, body?: any) {
   const r = await fetch(`${BASE}/api${path}`, {
@@ -157,7 +166,22 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
   const [loadingHeaders, setLoadingHeaders] = useState(false);
   const [tableCols, setTableCols] = useState<string[]>([]);
   const [savingCfg, setSavingCfg] = useState(false);
+  const [lastScheduledSync, setLastScheduledSync] = useState<ScheduledSyncEntry | null | undefined>(undefined);
+  const [syncHistoryError, setSyncHistoryError] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  // Load the most-recent scheduled sync entry on mount and after mutations
+  const loadLastScheduledSync = useCallback(async () => {
+    setSyncHistoryError(false);
+    try {
+      const rows: ScheduledSyncEntry[] = await api('GET', `/folders/${folder.table_name}/sync-history?limit=1`);
+      setLastScheduledSync(rows[0] ?? null);
+    } catch {
+      setSyncHistoryError(true);
+    }
+  }, [folder.table_name]);
+
+  useEffect(() => { loadLastScheduledSync(); }, [loadLastScheduledSync]);
 
   const loadFiles = useCallback(async () => {
     setFilesLoading(true);
@@ -212,6 +236,7 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
       if (r.ok) {
         toast.success(`Sync berhasil — ${r.inserted.toLocaleString()} baris dari "${r.file}"`);
         onRefresh();
+        loadLastScheduledSync();
       } else {
         toast.error(`Sync gagal: ${r.error}`);
       }
@@ -225,6 +250,7 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
       await api('PUT', `/folders/${folder.table_name}/config`, cfg);
       toast.success('Konfigurasi disimpan');
       setConfigOpen(false); setPathCheck(null); onRefresh();
+      loadLastScheduledSync();
     } catch (e: any) { toast.error(e.message); }
     finally { setSavingCfg(false); }
   };
@@ -338,6 +364,57 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
                 </span>
               )}
             </div>
+            {/* ── Last scheduled sync badge ── */}
+            {folder.cron_enabled && (() => {
+              if (syncHistoryError) {
+                return (
+                  <div className="mt-1.5">
+                    <span className="inline-flex items-center gap-1 text-[10px] bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full font-medium">
+                      <AlertTriangle size={9} />
+                      Gagal memuat riwayat sync terjadwal
+                    </span>
+                  </div>
+                );
+              }
+              if (lastScheduledSync === undefined) return null;
+              if (lastScheduledSync === null) {
+                return (
+                  <div className="mt-1.5">
+                    <span className="inline-flex items-center gap-1 text-[10px] bg-muted text-muted-foreground px-2 py-0.5 rounded-full font-medium">
+                      <CalendarClock size={9} />
+                      Belum ada riwayat sync terjadwal
+                    </span>
+                  </div>
+                );
+              }
+              // lastScheduledSync is now narrowed to ScheduledSyncEntry
+              const entry = lastScheduledSync;
+              return (
+                <div className="mt-1.5">
+                  {entry.ok ? (
+                    <span
+                      className="inline-flex items-center gap-1 text-[10px] bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full font-semibold"
+                      title={entry.file ?? undefined}
+                    >
+                      <CheckCircle size={9} />
+                      Terjadwal: berhasil
+                      {entry.inserted != null && ` · ${entry.inserted.toLocaleString()} baris`}
+                      {' · '}{fmtDate(entry.created_at)}
+                    </span>
+                  ) : (
+                    <span
+                      className="inline-flex items-center gap-1 text-[10px] bg-red-100 text-red-700 px-2 py-0.5 rounded-full font-semibold"
+                      title={entry.error ?? undefined}
+                    >
+                      <AlertTriangle size={9} />
+                      Terjadwal: gagal
+                      {entry.error ? ` · ${entry.error.slice(0, 60)}` : ''}
+                      {' · '}{fmtDate(entry.created_at)}
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
           </div>
           {expanded ? <ChevronDown size={16} className="text-muted-foreground shrink-0" /> : <ChevronRight size={16} className="text-muted-foreground shrink-0" />}
         </button>

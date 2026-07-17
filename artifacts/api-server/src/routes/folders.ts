@@ -432,6 +432,42 @@ router.post("/:tableName/sync", requireAuth, adminOnly, async (req, res) => {
   }
 });
 
+// GET /folders/:tableName/sync-history — last N scheduled sync attempts
+router.get("/:tableName/sync-history", requireAuth, adminOnly, async (req, res) => {
+  const tbl = str(req.params.tableName);
+  try {
+    assertTableName(tbl);
+    const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? "5"), 10) || 5, 1), 20);
+    const result = await pool.query<{
+      id: number;
+      action: string;
+      details: Record<string, unknown> | null;
+      created_at: string;
+    }>(
+      `SELECT id, action, details, created_at
+       FROM activity_logs
+       WHERE entity_name = $1
+         AND action IN ('SYNC_TABLE', 'SYNC_TABLE_FAILED')
+         AND details->>'trigger' = 'scheduled'
+       ORDER BY created_at DESC
+       LIMIT $2`,
+      [tbl, limit]
+    );
+    // Derive success from details.ok (scheduler always logs SYNC_TABLE but
+    // stores the real outcome in details.ok / details.error).
+    res.json(result.rows.map(r => ({
+      id:         r.id,
+      ok:         (r.details as any)?.ok === true && !(r.details as any)?.error,
+      inserted:   (r.details as any)?.inserted ?? null,
+      file:       (r.details as any)?.file ?? null,
+      error:      (r.details as any)?.error ?? null,
+      created_at: r.created_at,
+    })));
+  } catch (err: any) {
+    handleErr(res, err);
+  }
+});
+
 // DELETE /folders/:tableName — remove folder config (deactivate)
 router.delete("/:tableName", requireAuth, adminOnly, async (req, res) => {
   const tbl = str(req.params.tableName);
