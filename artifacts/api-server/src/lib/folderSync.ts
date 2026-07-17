@@ -169,6 +169,28 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+/** Per-folder sync timeout (5 minutes). Keeps the scheduler unblocked even if
+ *  a single sync hangs on a DB deadlock, huge file parse, or slow I/O. */
+const FOLDER_SYNC_TIMEOUT_MS = 5 * 60 * 1_000;
+
+/**
+ * Race a promise against a deadline.
+ * Resolves with the promise's value if it finishes in time;
+ * rejects with an Error("Sync timed out") if the deadline fires first.
+ */
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`Sync timed out after ${ms / 1000}s (${label})`)),
+      ms
+    );
+    promise.then(
+      v  => { clearTimeout(timer); resolve(v); },
+      err => { clearTimeout(timer); reject(err); }
+    );
+  });
+}
+
 /**
  * Start the in-process scheduled-sync ticker.
  * Checks every 60 s whether any folder is due for a scheduled sync.
@@ -226,7 +248,18 @@ export function startScheduler(
       if (i > 0) await sleep(STAGGER_MS);
       const row  = claimed.rows[i];
       const mode = (row.sync_mode as "replace" | "append") ?? "replace";
-      const result = await syncTableFromFolder(row.table_name, mode, row.folder_path);
+      let result: Awaited<ReturnType<typeof syncTableFromFolder>>;
+      try {
+        result = await withTimeout(
+          syncTableFromFolder(row.table_name, mode, row.folder_path),
+          FOLDER_SYNC_TIMEOUT_MS,
+          row.table_name
+        );
+      } catch (err: any) {
+        // Timeout or unexpected error — log and continue with the next folder
+        console.error(`[scheduler] startup sync failed for "${row.table_name}":`, err.message);
+        result = { ok: false, inserted: 0, file: "", error: err.message };
+      }
       if (onSync) {
         try {
           await onSync(row.table_name, result);
@@ -254,7 +287,18 @@ export function startScheduler(
 
     for (const row of claimed.rows) {
       const mode = (row.sync_mode as "replace" | "append") ?? "replace";
-      const result = await syncTableFromFolder(row.table_name, mode, row.folder_path);
+      let result: Awaited<ReturnType<typeof syncTableFromFolder>>;
+      try {
+        result = await withTimeout(
+          syncTableFromFolder(row.table_name, mode, row.folder_path),
+          FOLDER_SYNC_TIMEOUT_MS,
+          row.table_name
+        );
+      } catch (err: any) {
+        // Timeout or unexpected error — log and continue with the next folder
+        console.error(`[scheduler] regular sync failed for "${row.table_name}":`, err.message);
+        result = { ok: false, inserted: 0, file: "", error: err.message };
+      }
       if (onSync) {
         try {
           await onSync(row.table_name, result);
