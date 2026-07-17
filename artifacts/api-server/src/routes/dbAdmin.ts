@@ -129,6 +129,54 @@ router.get("/tables/:tableName/exists", requireAuth, adminOnly, async (req, res)
   }
 });
 
+// ─── GET /db-admin/tables/:name/data ─ view table rows ──────────────────────
+router.get("/tables/:name/data", requireAuth, adminOnly, async (req, res) => {
+  const name = str(req.params.name);
+  try {
+    assertIdent(name, "table name");
+
+    const limit   = Math.min(Math.max(Number(req.query.limit)  || 1000, 1), 10000);
+    const offset  = Math.max(Number(req.query.offset) || 0, 0);
+    const dateCol = typeof req.query.date_col  === "string" ? req.query.date_col  : "";
+    const dateFrom = typeof req.query.date_from === "string" ? req.query.date_from : "";
+    const dateTo   = typeof req.query.date_to   === "string" ? req.query.date_to   : "";
+
+    const conditions: string[] = [];
+    const params: any[]        = [];
+    let p = 1;
+
+    if (dateCol && VALID_IDENT.test(dateCol)) {
+      if (dateFrom) { conditions.push(`${qi(dateCol)} >= ${p++}`); params.push(dateFrom); }
+      if (dateTo)   { conditions.push(`${qi(dateCol)} <= ${p++}`); params.push(dateTo); }
+    }
+
+    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+
+    // total count (with same filters)
+    const countRes = await pool.query(
+      `SELECT COUNT(*) AS total FROM ${qi(name)} ${where}`,
+      params
+    );
+    const total = parseInt(countRes.rows[0].total, 10);
+
+    // paginated data
+    const dataRes = await pool.query(
+      `SELECT * FROM ${qi(name)} ${where} LIMIT ${p++} OFFSET ${p++}`,
+      [...params, limit, offset]
+    );
+
+    res.json({
+      columns: dataRes.fields.map((f: any) => f.name),
+      rows:    dataRes.rows,
+      total,
+      limit,
+      offset,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ─── POST /db-admin/parse-file ── parse CSV/TXT/XLSX, infer types, store temp ─
 router.post("/parse-file", requireAuth, adminOnly,
   upload.single("file"), async (req, res) => {

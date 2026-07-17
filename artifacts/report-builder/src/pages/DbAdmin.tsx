@@ -2,12 +2,13 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   Database, Plus, Trash2, ChevronDown, ChevronRight, Upload,
   Loader2, AlertTriangle, X, Table as TableIcon, GitBranch, RefreshCcw,
-  FileSpreadsheet,
+  FileSpreadsheet, Eye,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '../context/AuthContext';
 import { SchemaERD } from '../components/SchemaERD';
 import { ImportFileModal } from '../components/ImportFileModal';
+import { TableDataViewer } from '../components/TableDataViewer';
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
 const SYSTEM_TABLES = [
@@ -92,6 +93,9 @@ export default function DbAdmin() {
   // Import file as new table
   const [showImportFile, setShowImportFile] = useState(false);
 
+  // View table data
+  const [viewDataTable, setViewDataTable] = useState<string | null>(null);
+
   /* ── load schema for ERD ─────────────────────────────────────────────── */
   const loadSchema = async () => {
     setSchemaLoading(true);
@@ -119,18 +123,28 @@ export default function DbAdmin() {
     </div>
   );
 
+  /* ── load columns for a table (shared by toggle + view data) ─────────── */
+  const ensureColumns = async (tbl: string) => {
+    if (tableColumns[tbl]) return;
+    setLoadingCols(p => ({ ...p, [tbl]: true }));
+    try {
+      const r = await fetch(`${BASE}/api/db/tables/${tbl}/columns`, { credentials: 'include' });
+      const data = await r.json();
+      setTableCols(p => ({ ...p, [tbl]: data }));
+    } finally { setLoadingCols(p => ({ ...p, [tbl]: false })); }
+  };
+
   /* ── toggle table expand + load columns ──────────────────────────────── */
   const toggleTable = async (tbl: string) => {
     const next = !expanded[tbl];
     setExpanded(p => ({ ...p, [tbl]: next }));
-    if (next && !tableColumns[tbl]) {
-      setLoadingCols(p => ({ ...p, [tbl]: true }));
-      try {
-        const r = await fetch(`${BASE}/api/db/tables/${tbl}/columns`, { credentials: 'include' });
-        const data = await r.json();
-        setTableCols(p => ({ ...p, [tbl]: data }));
-      } finally { setLoadingCols(p => ({ ...p, [tbl]: false })); }
-    }
+    if (next) await ensureColumns(tbl);
+  };
+
+  /* ── open data viewer ────────────────────────────────────────────────── */
+  const handleViewData = async (tbl: string) => {
+    await ensureColumns(tbl);
+    setViewDataTable(tbl);
   };
 
   /* ── create table ────────────────────────────────────────────────────── */
@@ -310,6 +324,11 @@ export default function DbAdmin() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
+                    {/* Lihat Data — always visible */}
+                    <button onClick={e => { e.stopPropagation(); handleViewData(name); }}
+                      className="flex items-center gap-1 text-xs px-2.5 py-1.5 border border-primary/40 text-primary rounded-lg hover:bg-primary/10 transition-colors">
+                      <Eye size={12} /> Lihat Data
+                    </button>
                     {!isSystem && (
                       <>
                         <button onClick={e => { e.stopPropagation(); setImportTable(name); setTimeout(() => fileRef.current?.click(), 50); }}
@@ -382,6 +401,15 @@ export default function DbAdmin() {
             );
           })}
         </div>
+      )}
+
+      {/* ─── Table Data Viewer ────────────────────────────────────────── */}
+      {viewDataTable && (
+        <TableDataViewer
+          tableName={viewDataTable}
+          schemaColumns={tableColumns[viewDataTable] || []}
+          onClose={() => setViewDataTable(null)}
+        />
       )}
 
       {/* ─── Import File as New Table Modal ──────────────────────────── */}
