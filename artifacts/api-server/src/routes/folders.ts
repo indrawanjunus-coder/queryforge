@@ -270,6 +270,36 @@ router.delete("/:tableName/:filename", requireAuth, adminOnly, async (req, res) 
   }
 });
 
+// GET /folders/:tableName/file-headers — read headers from the latest file + table columns
+router.get("/:tableName/file-headers", requireAuth, adminOnly, async (req, res) => {
+  const tbl = str(req.params.tableName);
+  try {
+    assertTableName(tbl);
+    const [cfgRow, colRes] = await Promise.all([
+      pool.query<{ folder_path: string | null; column_mapping: any }>(
+        `SELECT folder_path, column_mapping FROM table_sync_config WHERE table_name=$1`, [tbl]
+      ),
+      pool.query<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.columns
+         WHERE table_schema='public' AND table_name=$1 AND column_name<>'id'
+         ORDER BY ordinal_position`, [tbl]
+      ),
+    ]);
+    const folderPath   = getEffectiveFolderPath(tbl, cfgRow.rows[0]?.folder_path ?? null);
+    const tableCols    = colRes.rows.map(r => r.column_name);
+    const files        = listFolderFiles(tbl, cfgRow.rows[0]?.folder_path ?? null);
+    if (files.length === 0) { res.json({ headers: [], file: null, tableCols }); return; }
+    const latest   = files[0];
+    const filePath = path.resolve(folderPath, latest.name);
+    const buf      = fs.readFileSync(filePath);
+    const { parseFileBuffer } = await import("../lib/folderSync");
+    const { headers } = parseFileBuffer(buf, latest.name);
+    res.json({ headers, file: latest.name, tableCols });
+  } catch (err: any) {
+    handleErr(res, err);
+  }
+});
+
 // GET /folders/:tableName/config — get sync config for a folder
 router.get("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
   const tbl = str(req.params.tableName);
@@ -291,7 +321,7 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
   } catch (err: any) {
     handleErr(res, err); return;
   }
-  const { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes, notify_on_sync, folder_path } = req.body ?? {};
+  const { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes, notify_on_sync, folder_path, column_mapping } = req.body ?? {};
   // Whitelist sync_mode values
   if (sync_mode !== undefined && !["replace", "append"].includes(sync_mode)) {
     res.status(400).json({ error: "sync_mode harus 'replace' atau 'append'" }); return;
@@ -319,6 +349,15 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
       fs.mkdirSync(effectiveFolderPath, { recursive: true });
     }
 
+    // Validate & sanitise column_mapping: must be array of {fileCol,tableCol}
+    const effectiveMapping: Array<{ fileCol: string; tableCol: string }> =
+      Array.isArray(column_mapping)
+        ? column_mapping
+            .filter((m: any) => m && typeof m.fileCol === "string" && typeof m.tableCol === "string")
+            .map((m: any) => ({ fileCol: m.fileCol.trim(), tableCol: m.tableCol.trim() }))
+            .filter((m: any) => m.fileCol && m.tableCol)
+        : [];
+
     await pool.query(
       `UPDATE table_sync_config
        SET enabled=$1, sync_mode=$2, auto_sync_on_upload=$3,
@@ -326,6 +365,7 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
            next_sync_at=${nextSyncExpr},
            notify_on_sync=$7,
            folder_path=$8,
+           column_mapping=$9,
            updated_at=NOW()
        WHERE table_name=$6`,
       [
@@ -337,12 +377,13 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
         tbl,
         notify_on_sync !== undefined ? Boolean(notify_on_sync) : false,
         effectiveFolderPath,
+        JSON.stringify(effectiveMapping),
       ]
     );
     await logActivity({
       req, action: "UPDATE_FOLDER_CONFIG", category: "database",
       entityType: "table", entityName: tbl,
-      details: { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes, notify_on_sync, folder_path: effectiveFolderPath },
+      details: { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes, notify_on_sync, folder_path: effectiveFolderPath, mappingCount: effectiveMapping.length },
     });
     res.json({ ok: true });
   } catch (err: any) {

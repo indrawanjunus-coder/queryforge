@@ -3,13 +3,15 @@ import {
   FolderOpen, FolderPlus, Upload, Trash2, RefreshCcw, Loader2,
   ChevronDown, ChevronRight, FileSpreadsheet, FileText, Settings2,
   CheckCircle, AlertTriangle, Play, X, Clock, Database, CalendarClock,
-  FolderSearch, FolderCheck, FolderX,
+  FolderSearch, FolderCheck, FolderX, ArrowRight, Plus,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 /* ── Types ───────────────────────────────────────────────────────────────── */
+interface ColMapping { fileCol: string; tableCol: string; }
+
 interface FolderConfig {
   id: number;
   table_name: string;
@@ -26,6 +28,7 @@ interface FolderConfig {
   fileCount: number;
   notify_on_sync: boolean;
   folder_path: string | null;
+  column_mapping: ColMapping[] | null;
 }
 
 interface FolderFile { name: string; size: number; mtime: string; }
@@ -146,9 +149,13 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
     cron_interval_minutes: folder.cron_interval_minutes,
     notify_on_sync:        folder.notify_on_sync,
     folder_path:           folder.folder_path ?? '',
+    column_mapping:        folder.column_mapping ?? [] as ColMapping[],
   });
   const [pathCheck, setPathCheck] = useState<{ resolved: string; exists: boolean; fileCount: number } | null>(null);
   const [checkingPath, setCheckingPath] = useState(false);
+  const [fileHeaders, setFileHeaders] = useState<string[] | null>(null);
+  const [loadingHeaders, setLoadingHeaders] = useState(false);
+  const [tableCols, setTableCols] = useState<string[]>([]);
   const [savingCfg, setSavingCfg] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -232,6 +239,32 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
     } catch (e: any) { toast.error(e.message); setPathCheck(null); }
     finally { setCheckingPath(false); }
   };
+
+  const handleLoadFileHeaders = async () => {
+    setLoadingHeaders(true);
+    try {
+      const res = await api('GET', `/folders/${folder.table_name}/file-headers`);
+      setFileHeaders(res.headers ?? []);
+      setTableCols(res.tableCols ?? []);
+      // Auto-seed: add mappings for file headers not already in the mapping list
+      const existing = new Set(cfg.column_mapping.map((m: ColMapping) => m.fileCol));
+      const newRows: ColMapping[] = (res.headers ?? [])
+        .filter((h: string) => !existing.has(h))
+        .map((h: string) => ({ fileCol: h, tableCol: '' }));
+      if (newRows.length) setCfg(p => ({ ...p, column_mapping: [...p.column_mapping, ...newRows] }));
+    } catch (e: any) { toast.error(e.message); }
+    finally { setLoadingHeaders(false); }
+  };
+
+  const updateMapping = (i: number, patch: Partial<ColMapping>) => {
+    setCfg(p => {
+      const arr = [...p.column_mapping];
+      arr[i] = { ...arr[i], ...patch };
+      return { ...p, column_mapping: arr };
+    });
+  };
+  const removeMapping = (i: number) => setCfg(p => ({ ...p, column_mapping: p.column_mapping.filter((_, idx) => idx !== i) }));
+  const addMappingRow  = () => setCfg(p => ({ ...p, column_mapping: [...p.column_mapping, { fileCol: '', tableCol: '' }] }));
 
   const handleDeactivate = async () => {
     if (!confirm(`Nonaktifkan folder untuk tabel "${folder.table_name}"? File yang sudah ada tidak akan dihapus.`)) return;
@@ -442,6 +475,85 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
                 </p>
               )}
             </div>
+          </div>
+
+          {/* ── Pemetaan Kolom ── */}
+          <div className="border border-border rounded-lg overflow-hidden">
+            <div className="flex items-center justify-between gap-3 px-4 py-3 bg-card">
+              <div className="flex items-center gap-2 flex-1 min-w-0">
+                <ArrowRight size={16} className="text-indigo-600 shrink-0" />
+                <div>
+                  <p className="text-sm font-semibold">Pemetaan Kolom</p>
+                  <p className="text-xs text-muted-foreground">Sesuaikan nama kolom file dengan kolom tabel jika berbeda</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {cfg.column_mapping.length > 0 && (
+                  <span className="text-[10px] bg-indigo-100 text-indigo-700 px-1.5 py-0.5 rounded font-semibold">
+                    {cfg.column_mapping.filter(m => m.tableCol).length} dipetakan
+                  </span>
+                )}
+                <button
+                  onClick={handleLoadFileHeaders}
+                  disabled={loadingHeaders}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-border rounded-lg hover:bg-muted transition-colors disabled:opacity-50 whitespace-nowrap"
+                >
+                  {loadingHeaders ? <Loader2 size={11} className="animate-spin" /> : <FileText size={11} />}
+                  Muat dari file
+                </button>
+              </div>
+            </div>
+
+            {cfg.column_mapping.length > 0 && (
+              <div className="border-t border-border bg-indigo-50/20 px-4 py-3 space-y-2">
+                {/* Header row */}
+                <div className="grid grid-cols-[1fr_auto_1fr_auto] gap-2 items-center text-[10px] font-semibold text-muted-foreground uppercase tracking-wide px-1">
+                  <span>Kolom di File</span><span /><span>Kolom Tabel Target</span><span />
+                </div>
+                {cfg.column_mapping.map((m, i) => (
+                  <div key={i} className="grid grid-cols-[1fr_auto_1fr_auto] gap-2 items-center">
+                    <input
+                      value={m.fileCol}
+                      onChange={e => updateMapping(i, { fileCol: e.target.value })}
+                      placeholder="Kolom file"
+                      className="px-2 py-1.5 text-xs font-mono border border-border rounded-md bg-background focus:outline-none focus:ring-1 focus:ring-primary/40 min-w-0"
+                    />
+                    <ArrowRight size={12} className="text-muted-foreground shrink-0" />
+                    <select
+                      value={m.tableCol}
+                      onChange={e => updateMapping(i, { tableCol: e.target.value })}
+                      className="px-2 py-1.5 text-xs font-mono border border-border rounded-md bg-background focus:outline-none focus:ring-1 focus:ring-primary/40 min-w-0"
+                    >
+                      <option value="">— pilih kolom —</option>
+                      {(tableCols.length > 0 ? tableCols : (folder.column_mapping ?? []).map(c => c.tableCol).filter(Boolean)).map(c => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                    <button onClick={() => removeMapping(i)} className="p-1 text-muted-foreground hover:text-destructive rounded transition-colors">
+                      <X size={13} />
+                    </button>
+                  </div>
+                ))}
+                <button
+                  onClick={addMappingRow}
+                  className="flex items-center gap-1.5 text-xs text-indigo-600 hover:text-indigo-800 font-semibold mt-1 transition-colors"
+                >
+                  <Plus size={12} /> Tambah baris mapping
+                </button>
+                {cfg.column_mapping.some(m => !m.tableCol) && (
+                  <p className="text-[10px] text-amber-600 flex items-center gap-1">
+                    <AlertTriangle size={10} /> Baris tanpa kolom tabel akan diabaikan saat sync
+                  </p>
+                )}
+              </div>
+            )}
+
+            {cfg.column_mapping.length === 0 && (
+              <div className="border-t border-border px-4 py-3 text-xs text-muted-foreground italic">
+                Klik "Muat dari file" untuk mendeteksi kolom dari file terbaru, atau tambah mapping manual.
+                {' '}<button onClick={addMappingRow} className="text-indigo-600 hover:underline font-medium not-italic">Tambah baris</button>
+              </div>
+            )}
           </div>
 
           {/* ── Scheduled sync section ── */}

@@ -35,6 +35,13 @@ export function ensureTableFolder(tableName: string, customPath?: string | null)
   return dir;
 }
 
+/** Auto-detect the most likely field delimiter from the first non-empty line. */
+function detectDelimiter(firstLine: string): string {
+  const candidates: Array<[string, number]> = ["\t", ";", ",", "|"].map(d => [d, firstLine.split(d).length - 1]);
+  candidates.sort((a, b) => b[1] - a[1]);
+  return candidates[0][1] > 0 ? candidates[0][0] : ",";
+}
+
 /** Parse CSV or XLSX buffer → { headers, rows } */
 export function parseFileBuffer(
   buf: Buffer,
@@ -44,9 +51,12 @@ export function parseFileBuffer(
   let rawRows: string[][];
 
   if (ext === "csv" || ext === "txt" || ext === "tsv") {
-    const delimiter = ext === "tsv" ? "\t" : ",";
-    const records = parse(buf.toString("utf-8"), {
-      skip_empty_lines: true, trim: true, bom: true,
+    const text = buf.toString("utf-8").replace(/^\uFEFF/, ""); // strip BOM
+    // For TSV force tab; for others auto-detect from first non-empty line
+    const firstLine = text.split(/\r?\n/).find(l => l.trim()) ?? "";
+    const delimiter  = ext === "tsv" ? "\t" : detectDelimiter(firstLine);
+    const records = parse(text, {
+      skip_empty_lines: true, trim: true, bom: false,
       relax_column_count: true, delimiter,
     }) as string[][];
     rawRows = records;
@@ -115,6 +125,11 @@ export async function initFolderSync(): Promise<void> {
     ALTER TABLE table_sync_config
       ADD COLUMN IF NOT EXISTS folder_path TEXT
   `);
+  // Add column mapping (safe to re-run)
+  await pool.query(`
+    ALTER TABLE table_sync_config
+      ADD COLUMN IF NOT EXISTS column_mapping JSONB DEFAULT '[]'::jsonb
+  `);
 }
 
 /**
@@ -180,6 +195,8 @@ export function startScheduler(
 
 const qi = (n: string) => `"${n.replace(/"/g, '""')}"`;
 
+export interface ColMapping { fileCol: string; tableCol: string; }
+
 /** Sync table data from the latest file in its folder */
 export async function syncTableFromFolder(
   tableName: string,
@@ -200,16 +217,26 @@ export async function syncTableFromFolder(
   if (headers.length === 0) return { ok: false, inserted: 0, file: latest.name, error: "File tidak memiliki header" };
   if (rows.length === 0)    return { ok: false, inserted: 0, file: latest.name, error: "File tidak memiliki data" };
 
-  // Match file headers against actual table columns (excluding id)
+  // Load column mapping from config (fileCol → tableCol)
+  const cfgRow = await pool.query<{ column_mapping: ColMapping[] | null }>(
+    `SELECT column_mapping FROM table_sync_config WHERE table_name=$1`, [tableName]
+  );
+  const mapping: ColMapping[] = cfgRow.rows[0]?.column_mapping ?? [];
+  const mappingMap = new Map(mapping.map(m => [m.fileCol.trim(), m.tableCol.trim()]));
+
+  // Apply mapping: replace file col name with target table col name when mapped
+  const mappedHeaders = headers.map(h => mappingMap.get(h) ?? h);
+
+  // Match mapped headers against actual table columns (excluding id)
   const colRes = await pool.query<{ column_name: string }>(
     `SELECT column_name FROM information_schema.columns
      WHERE table_schema='public' AND table_name=$1 AND column_name<>'id'
      ORDER BY ordinal_position`,
     [tableName]
   );
-  const validCols  = new Set(colRes.rows.map(r => r.column_name));
-  const matchedCols = headers.filter(h => validCols.has(h));
-  const headerIdx   = matchedCols.map(c => headers.indexOf(c));
+  const validCols   = new Set(colRes.rows.map(r => r.column_name));
+  const matchedCols = mappedHeaders.filter(h => validCols.has(h));
+  const headerIdx   = matchedCols.map(c => mappedHeaders.indexOf(c));
 
   if (matchedCols.length === 0) {
     return { ok: false, inserted: 0, file: latest.name, error: "Tidak ada kolom di file yang cocok dengan kolom tabel" };
