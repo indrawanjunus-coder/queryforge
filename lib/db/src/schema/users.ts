@@ -12,6 +12,8 @@ export const rolesTable = pgTable("roles", {
 export const usersTable = pgTable("users", {
   id: serial("id").primaryKey(),
   name: text("name").notNull(),
+  username: text("username").unique(),
+  passwordHash: text("password_hash"),
   roleId: integer("role_id").notNull().references(() => rolesTable.id),
   createdDate: timestamp("created_date").notNull().defaultNow(),
   updatedDate: timestamp("updated_date").notNull().defaultNow(),

@@ -1,0 +1,129 @@
+import { Router } from "express";
+import multer from "multer";
+import { parse } from "csv-parse/sync";
+import { pool } from "@workspace/db";
+import { requireAuth, requireRole } from "../middleware/requireAuth";
+
+const router = Router();
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
+const adminOnly = requireRole("Admin");
+
+const VALID_IDENT = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+function qi(name: string) { return `"${name.replace(/"/g, '""')}"`; }
+function assertIdent(name: string, label = "identifier") {
+  if (!VALID_IDENT.test(name)) throw new Error(`Invalid ${label}: ${name}`);
+}
+function str(v: string | string[]): string { return Array.isArray(v) ? v[0] : v; }
+
+const PG_TYPE_MAP: Record<string, string> = {
+  text: "TEXT", integer: "INTEGER", bigint: "BIGINT", numeric: "NUMERIC",
+  boolean: "BOOLEAN", date: "DATE", timestamp: "TIMESTAMP", jsonb: "JSONB",
+};
+
+// POST /db-admin/tables  – create a new table
+router.post("/tables", requireAuth, adminOnly, async (req, res) => {
+  const { tableName, columns } = req.body ?? {};
+  if (!tableName || !Array.isArray(columns) || columns.length === 0) {
+    res.status(400).json({ error: "tableName and columns are required" }); return;
+  }
+  const tbl = str(tableName);
+  assertIdent(tbl, "table name");
+
+  const colDefs = [`id SERIAL PRIMARY KEY`];
+  for (const col of columns as { name: string; type: string; nullable?: boolean }[]) {
+    assertIdent(col.name, "column name");
+    const pgType = PG_TYPE_MAP[col.type?.toLowerCase()];
+    if (!pgType) { res.status(400).json({ error: `Unknown type: ${col.type}` }); return; }
+    colDefs.push(`${qi(col.name)} ${pgType}${col.nullable === false ? " NOT NULL" : ""}`);
+  }
+  try {
+    await pool.query(`CREATE TABLE ${qi(tbl)} (${colDefs.join(", ")})`);
+    res.json({ ok: true, tableName: tbl });
+  } catch (err: any) { res.status(400).json({ error: err.message }); }
+});
+
+// DELETE /db-admin/tables/:tableName
+router.delete("/tables/:tableName", requireAuth, adminOnly, async (req, res) => {
+  const tbl = str(req.params.tableName);
+  const PROTECTED = ["users", "roles", "reports", "report_runs", "report_assignments"];
+  if (PROTECTED.includes(tbl)) { res.status(403).json({ error: "Cannot drop system table" }); return; }
+  assertIdent(tbl, "table name");
+  try {
+    await pool.query(`DROP TABLE IF EXISTS ${qi(tbl)} CASCADE`);
+    res.json({ ok: true });
+  } catch (err: any) { res.status(400).json({ error: err.message }); }
+});
+
+// POST /db-admin/tables/:tableName/columns
+router.post("/tables/:tableName/columns", requireAuth, adminOnly, async (req, res) => {
+  const tbl = str(req.params.tableName);
+  const { name, type, nullable = true } = req.body ?? {};
+  assertIdent(tbl, "table name");
+  assertIdent(name, "column name");
+  const pgType = PG_TYPE_MAP[type?.toLowerCase()];
+  if (!pgType) { res.status(400).json({ error: `Unknown type: ${type}` }); return; }
+  try {
+    await pool.query(`ALTER TABLE ${qi(tbl)} ADD COLUMN ${qi(name)} ${pgType}${!nullable ? " NOT NULL" : ""}`);
+    res.json({ ok: true });
+  } catch (err: any) { res.status(400).json({ error: err.message }); }
+});
+
+// DELETE /db-admin/tables/:tableName/columns/:columnName
+router.delete("/tables/:tableName/columns/:columnName", requireAuth, adminOnly, async (req, res) => {
+  const tbl = str(req.params.tableName);
+  const col = str(req.params.columnName);
+  const PROTECTED_COLS: Record<string, string[]> = {
+    users: ["id", "name", "role_id"],
+    roles: ["id", "role"],
+    reports: ["id"],
+    report_assignments: ["id", "report_id", "user_id"],
+  };
+  if (PROTECTED_COLS[tbl]?.includes(col)) {
+    res.status(403).json({ error: "Cannot drop this system column" }); return;
+  }
+  assertIdent(tbl, "table name");
+  assertIdent(col, "column name");
+  try {
+    await pool.query(`ALTER TABLE ${qi(tbl)} DROP COLUMN IF EXISTS ${qi(col)}`);
+    res.json({ ok: true });
+  } catch (err: any) { res.status(400).json({ error: err.message }); }
+});
+
+// POST /db-admin/tables/:tableName/import-csv
+router.post("/tables/:tableName/import-csv", requireAuth, adminOnly,
+  upload.single("file"), async (req, res) => {
+    const tbl = str(req.params.tableName);
+    assertIdent(tbl, "table name");
+    if (!req.file) { res.status(400).json({ error: "No file uploaded" }); return; }
+    try {
+      const records = parse(req.file.buffer.toString("utf-8"), {
+        columns: true, skip_empty_lines: true, trim: true, bom: true,
+      }) as Record<string, string>[];
+
+      if (records.length === 0) { res.json({ ok: true, inserted: 0 }); return; }
+
+      const colResult = await pool.query<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = $1 AND column_name <> 'id'`,
+        [tbl]
+      );
+      const validCols = new Set(colResult.rows.map(r => r.column_name));
+      const csvCols   = Object.keys(records[0]).filter(c => validCols.has(c));
+      if (csvCols.length === 0) {
+        res.status(400).json({ error: "CSV columns don't match any table columns" }); return;
+      }
+
+      const colList = csvCols.map(qi).join(", ");
+      let inserted = 0;
+      for (const row of records) {
+        const values = csvCols.map(c => row[c] === "" ? null : row[c]);
+        const placeholders = values.map((_, i) => `$${i + 1}`).join(", ");
+        await pool.query(`INSERT INTO ${qi(tbl)} (${colList}) VALUES (${placeholders})`, values);
+        inserted++;
+      }
+      res.json({ ok: true, inserted });
+    } catch (err: any) { res.status(400).json({ error: err.message }); }
+  }
+);
+
+export default router;

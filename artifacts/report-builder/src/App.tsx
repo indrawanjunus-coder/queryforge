@@ -1,24 +1,36 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import { TooltipProvider } from '@radix-ui/react-tooltip';
-import { Route, Switch, Router as WouterRouter } from 'wouter';
+import { Route, Switch, Router as WouterRouter, useLocation } from 'wouter';
 import { Shell } from './components/layout/Shell';
 import Dashboard from './pages/Dashboard';
 import Reports from './pages/Reports';
 import ReportBuilder from './pages/ReportBuilder';
 import ReportViewer from './pages/ReportViewer';
+import Login from './pages/Login';
+import DbAdmin from './pages/DbAdmin';
 import NotFound from './pages/not-found';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import { Loader2 } from 'lucide-react';
 
 const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: false,
-      refetchOnWindowFocus: false,
-    },
-  },
+  defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
 });
 
-function Router() {
+function ProtectedRouter() {
+  const { user, isLoading } = useAuth();
+  const [location] = useLocation();
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background">
+        <Loader2 className="animate-spin text-primary w-8 h-8" />
+      </div>
+    );
+  }
+
+  if (!user) return <Login />;
+
   return (
     <Shell>
       <Switch>
@@ -27,6 +39,7 @@ function Router() {
         <Route path="/reports/new" component={ReportBuilder} />
         <Route path="/reports/:id/edit" component={ReportBuilder} />
         <Route path="/reports/:id/run" component={ReportViewer} />
+        <Route path="/db-admin" component={DbAdmin} />
         <Route component={NotFound} />
       </Switch>
     </Shell>
@@ -37,10 +50,12 @@ function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, '')}>
-          <Router />
-        </WouterRouter>
-        <Toaster richColors position="top-right" />
+        <AuthProvider>
+          <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, '')}>
+            <ProtectedRouter />
+          </WouterRouter>
+          <Toaster richColors position="top-right" />
+        </AuthProvider>
       </TooltipProvider>
     </QueryClientProvider>
   );

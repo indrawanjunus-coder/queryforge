@@ -1,0 +1,1 @@
+- [Auth & RBAC setup](auth-rbac.md) — bcryptjs + express-session auth; seed passwords with workspace tsx binary, not api-server's own tsx.

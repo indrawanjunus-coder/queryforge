@@ -1,12 +1,18 @@
-import { Router, type IRouter } from "express";
+import { Router } from "express";
 import healthRouter from "./health";
 import dbRouter from "./db";
 import reportsRouter from "./reports";
+import authRouter from "./auth";
+import usersRouter from "./users";
+import dbAdminRouter from "./dbAdmin";
 
-const router: IRouter = Router();
+const router = Router();
 
-router.use(healthRouter);
-router.use(dbRouter);
-router.use(reportsRouter);
+router.use("/health", healthRouter);
+router.use("/auth", authRouter);
+router.use("/db", dbRouter);
+router.use("/reports", reportsRouter);
+router.use("/users", usersRouter);
+router.use("/db-admin", dbAdminRouter);
 
 export default router;
