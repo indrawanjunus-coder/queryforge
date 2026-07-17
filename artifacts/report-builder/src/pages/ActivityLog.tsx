@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useCallback } from "react";
 import {
-  Activity, Search, Filter, RefreshCcw, ChevronLeft, ChevronRight,
+  Activity, Search, Filter, RefreshCcw,
   LogIn, LogOut, FileText, Users, ShieldCheck, Database,
   Settings, AlertCircle, Loader2, Download, X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { Pagination } from "../components/Pagination";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -47,6 +48,7 @@ const ACTION_LABELS: Record<string, string> = {
   CREATE_ROLE: "Buat Role", UPDATE_ROLE: "Ubah Role", DELETE_ROLE: "Hapus Role",
   CREATE_TABLE: "Buat Tabel", DROP_TABLE: "Hapus Tabel",
   ADD_COLUMN: "Tambah Kolom", DROP_COLUMN: "Hapus Kolom", IMPORT_CSV: "Import CSV",
+  IMPORT_FILE_AS_TABLE: "Import File → Tabel",
   UPDATE_SMTP_SETTINGS: "Ubah SMTP", TEST_SMTP: "Test SMTP",
 };
 
@@ -68,6 +70,7 @@ const ACTION_COLOR: Record<string, string> = {
   ADD_COLUMN: "bg-teal-100 text-teal-700",
   DROP_COLUMN: "bg-red-100 text-red-700",
   IMPORT_CSV: "bg-cyan-100 text-cyan-700",
+  IMPORT_FILE_AS_TABLE: "bg-cyan-100 text-cyan-700",
   UPDATE_SMTP_SETTINGS: "bg-orange-100 text-orange-700",
   TEST_SMTP: "bg-yellow-100 text-yellow-700",
 };
@@ -93,17 +96,18 @@ export default function ActivityLog() {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo]     = useState("");
   const [page, setPage]         = useState(1);
+  const [limit, setLimit]       = useState(50);
   const [showFilters, setShowFilters] = useState(false);
 
   const buildQS = useCallback(() => {
-    const p = new URLSearchParams({ page: String(page), limit: "50" });
+    const p = new URLSearchParams({ page: String(page), limit: String(limit) });
     if (category) p.set("category", category);
     if (userId)   p.set("userId", userId);
     if (search)   p.set("search", search);
     if (dateFrom) p.set("dateFrom", dateFrom);
     if (dateTo)   p.set("dateTo", dateTo);
     return p.toString();
-  }, [category, userId, search, dateFrom, dateTo, page]);
+  }, [category, userId, search, dateFrom, dateTo, page, limit]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -121,7 +125,7 @@ export default function ActivityLog() {
   useEffect(() => { load(); }, [load]);
 
   const resetFilters = () => {
-    setCategory(""); setUserId(""); setSearch(""); setDateFrom(""); setDateTo(""); setPage(1);
+    setCategory(""); setUserId(""); setSearch(""); setDateFrom(""); setDateTo(""); setPage(1); setLimit(50);
   };
 
   const hasFilters = category || userId || search || dateFrom || dateTo;
@@ -300,22 +304,13 @@ export default function ActivityLog() {
         )}
 
         {/* Pagination */}
-        {data && data.totalPages > 1 && (
-          <div className="flex items-center justify-between mt-4">
-            <p className="text-sm text-muted-foreground">
-              Halaman {data.page} dari {data.totalPages} ({data.total.toLocaleString("id-ID")} entri)
-            </p>
-            <div className="flex gap-2">
-              <button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page <= 1}
-                className="flex items-center gap-1 px-3 py-1.5 border border-border rounded-lg text-sm hover:bg-muted disabled:opacity-40 transition-colors">
-                <ChevronLeft size={14} /> Sebelumnya
-              </button>
-              <button onClick={() => setPage(p => Math.min(data.totalPages, p + 1))} disabled={page >= data.totalPages}
-                className="flex items-center gap-1 px-3 py-1.5 border border-border rounded-lg text-sm hover:bg-muted disabled:opacity-40 transition-colors">
-                Berikutnya <ChevronRight size={14} />
-              </button>
-            </div>
-          </div>
+        {data && (
+          <Pagination
+            page={page} totalPages={data.totalPages} total={data.total}
+            pageSize={limit} pageSizes={[25, 50, 100]}
+            onPageChange={setPage}
+            onPageSizeChange={s => { setLimit(s); setPage(1); }}
+          />
         )}
       </div>
     </div>

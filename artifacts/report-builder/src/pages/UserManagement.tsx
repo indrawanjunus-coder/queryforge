@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
+import { Pagination } from "../components/Pagination";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -39,6 +40,8 @@ export default function UserManagement() {
   const [roles, setRoles]   = useState<Role[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch]   = useState("");
+  const [page, setPage]       = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   // Modals
   const [editUser, setEditUser]     = useState<User | null>(null);  // null = create
@@ -149,6 +152,8 @@ export default function UserManagement() {
     u.username.toLowerCase().includes(search.toLowerCase()) ||
     u.role.toLowerCase().includes(search.toLowerCase())
   );
+  const totalPages = Math.ceil(filtered.length / pageSize);
+  const paged      = filtered.slice((page - 1) * pageSize, page * pageSize);
 
   /* ══ UI ═══════════════════════════════════════════════════════════════════ */
   return (
@@ -175,7 +180,7 @@ export default function UserManagement() {
       <div className="shrink-0 px-8 pb-4">
         <div className="relative max-w-sm">
           <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-          <input value={search} onChange={e => setSearch(e.target.value)}
+          <input value={search} onChange={e => { setSearch(e.target.value); setPage(1); }}
             placeholder="Cari nama, username, role…"
             className="w-full pl-9 pr-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/40" />
         </div>
@@ -198,7 +203,7 @@ export default function UserManagement() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {filtered.map(u => (
+                {paged.map(u => (
                   <tr key={u.id} className="hover:bg-muted/20 transition-colors">
                     <td className="px-5 py-3.5 font-semibold text-foreground">
                       <div className="flex items-center gap-2">
@@ -253,6 +258,13 @@ export default function UserManagement() {
                 )}
               </tbody>
             </table>
+            <div className="px-4">
+              <Pagination
+                page={page} totalPages={totalPages} total={filtered.length}
+                pageSize={pageSize} onPageChange={setPage}
+                onPageSizeChange={s => { setPageSize(s); setPage(1); }}
+              />
+            </div>
           </div>
         )}
       </div>

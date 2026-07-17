@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { ShieldCheck, Plus, Pencil, Trash2, Loader2, X, Users } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
+import { Pagination } from "../components/Pagination";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -31,6 +32,8 @@ export default function RoleMaster() {
   const { user: me } = useAuth();
   const [roles, setRoles]   = useState<Role[]>([]);
   const [loading, setLoading] = useState(true);
+  const [page, setPage]       = useState(1);
+  const [pageSize, setPageSize] = useState(25);
   const [showForm, setShowForm] = useState(false);
   const [editRole, setEditRole] = useState<Role | null>(null);
   const [fName, setFName]     = useState("");
@@ -94,12 +97,13 @@ export default function RoleMaster() {
       </div>
 
       {/* Role cards */}
-      <div className="flex-1 overflow-y-auto px-8 pb-8">
+      <div className="flex-1 overflow-y-auto px-8 pb-4">
         {loading ? (
           <div className="flex justify-center py-20"><Loader2 className="animate-spin text-primary w-8 h-8" /></div>
         ) : (
+          <>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {roles.map(r => {
+            {roles.slice((page - 1) * pageSize, page * pageSize).map(r => {
               const isSystem = SYSTEM_ROLES.includes(r.role);
               const colorCls = ROLE_COLOR[r.role] ?? "bg-violet-100 text-violet-700 border-violet-200";
               return (
@@ -145,6 +149,12 @@ export default function RoleMaster() {
               );
             })}
           </div>
+          <Pagination
+            page={page} totalPages={Math.ceil(roles.length / pageSize)} total={roles.length}
+            pageSize={pageSize} onPageChange={setPage}
+            onPageSizeChange={s => { setPageSize(s); setPage(1); }}
+          />
+          </>
         )}
       </div>
 

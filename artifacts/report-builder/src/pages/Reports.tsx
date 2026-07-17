@@ -6,12 +6,15 @@ import { format } from 'date-fns';
 import { Search, Plus, Play, Edit2, Trash2, FileText, Database } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth, canCreate } from '../context/AuthContext';
+import { Pagination } from '../components/Pagination';
 
 export default function Reports() {
   const { data: reports, isLoading } = useListReports();
   const deleteReport = useDeleteReport();
   const queryClient = useQueryClient();
-  const [search, setSearch] = useState('');
+  const [search, setSearch]   = useState('');
+  const [page, setPage]       = useState(1);
+  const [pageSize, setPageSize] = useState(25);
   const { user } = useAuth();
 
   const handleDelete = async (id: number, name: string) => {
@@ -30,6 +33,8 @@ export default function Reports() {
     r.name.toLowerCase().includes(search.toLowerCase()) ||
     (r.description && r.description.toLowerCase().includes(search.toLowerCase()))
   );
+  const pagedReports  = filteredReports?.slice((page - 1) * pageSize, page * pageSize);
+  const totalPages    = Math.ceil((filteredReports?.length ?? 0) / pageSize);
 
   return (
     <div className="p-8 max-w-6xl mx-auto w-full flex flex-col h-[calc(100vh)]">
@@ -52,13 +57,13 @@ export default function Reports() {
         <Search className="absolute left-4 text-muted-foreground group-focus-within:text-primary transition-colors" size={20} />
         <input
           type="text" placeholder="Cari report berdasarkan nama atau deskripsi..."
-          value={search} onChange={e => setSearch(e.target.value)}
+          value={search} onChange={e => { setSearch(e.target.value); setPage(1); }}
           className="w-full pl-12 pr-4 py-3 bg-card border border-input rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary shadow-sm text-base transition-all"
         />
       </div>
 
       <div className="bg-card border border-card-border rounded-xl shadow-sm overflow-hidden flex-1 flex flex-col min-h-0 relative">
-        <div className="overflow-auto flex-1 h-full relative">
+        <div className="overflow-auto flex-1 relative">
           <table className="w-full text-left text-sm whitespace-nowrap">
             <thead className="bg-muted text-muted-foreground sticky top-0 z-10 shadow-sm border-b border-border">
               <tr>
@@ -90,7 +95,7 @@ export default function Reports() {
                     </div>
                   </td>
                 </tr>
-              ) : filteredReports?.map(report => (
+              ) : pagedReports?.map(report => (
                 <tr key={report.id} className="hover:bg-primary/5 transition-colors group">
                   <td className="px-6 py-5 font-semibold text-foreground text-base">
                     <Link href={`/reports/${report.id}/run`} className="hover:text-primary transition-colors flex items-center gap-2">
@@ -130,6 +135,13 @@ export default function Reports() {
               ))}
             </tbody>
           </table>
+        </div>
+        <div className="px-4 shrink-0">
+          <Pagination
+            page={page} totalPages={totalPages} total={filteredReports?.length ?? 0}
+            pageSize={pageSize} onPageChange={setPage}
+            onPageSizeChange={s => { setPageSize(s); setPage(1); }}
+          />
         </div>
       </div>
     </div>
