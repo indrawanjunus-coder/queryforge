@@ -258,7 +258,10 @@ export default function LaporanPemasukanBahanBaku() {
                   <tr style={{ background: '#ddd' }}>
                     <th rowSpan={3} style={thS}>No.</th>
                     <th rowSpan={3} style={thS}>Tgl<br/>Rekam</th>
-                    <th rowSpan={3} style={thS}>Jenis<br/>Dokumen<br/>BC 2.0/BC<br/>2.4/BC<br/>2.5/BC 2.8</th>
+                    <th rowSpan={3} style={thS}>
+                      <div>Jenis Dokumen</div>
+                      <div style={{ fontWeight: 'normal', fontSize: '0.85em', marginTop: 2 }}>BC 2.0/BC 2.4/<br/>BC 2.5/BC 2.8</div>
+                    </th>
                     <th colSpan={4} style={thS}>Dokumen Pabean</th>
                     <th colSpan={3} style={thS}>Bukti Penerimaan Barang</th>
                     <th rowSpan={3} style={thS}>Kode<br/>BB</th>
