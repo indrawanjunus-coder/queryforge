@@ -10,7 +10,7 @@ import { toast } from 'sonner';
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 /* ── Types ───────────────────────────────────────────────────────────────── */
-interface ColMapping { fileCol: string; tableCol: string; }
+interface ColMapping { fileCol: string; tableCol: string; formula?: string; }
 
 interface FolderConfig {
   id: number;
@@ -510,30 +510,60 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
                 <div className="grid grid-cols-[1fr_auto_1fr_auto] gap-2 items-center text-[10px] font-semibold text-muted-foreground uppercase tracking-wide px-1">
                   <span>Kolom di File</span><span /><span>Kolom Tabel Target</span><span />
                 </div>
-                {cfg.column_mapping.map((m, i) => (
-                  <div key={i} className="grid grid-cols-[1fr_auto_1fr_auto] gap-2 items-center">
-                    <input
-                      value={m.fileCol}
-                      onChange={e => updateMapping(i, { fileCol: e.target.value })}
-                      placeholder="Kolom file"
-                      className="px-2 py-1.5 text-xs font-mono border border-border rounded-md bg-background focus:outline-none focus:ring-1 focus:ring-primary/40 min-w-0"
-                    />
-                    <ArrowRight size={12} className="text-muted-foreground shrink-0" />
-                    <select
-                      value={m.tableCol}
-                      onChange={e => updateMapping(i, { tableCol: e.target.value })}
-                      className="px-2 py-1.5 text-xs font-mono border border-border rounded-md bg-background focus:outline-none focus:ring-1 focus:ring-primary/40 min-w-0"
-                    >
-                      <option value="">— pilih kolom —</option>
-                      {(tableCols.length > 0 ? tableCols : (folder.column_mapping ?? []).map(c => c.tableCol).filter(Boolean)).map(c => (
-                        <option key={c} value={c}>{c}</option>
-                      ))}
-                    </select>
-                    <button onClick={() => removeMapping(i)} className="p-1 text-muted-foreground hover:text-destructive rounded transition-colors">
-                      <X size={13} />
-                    </button>
-                  </div>
-                ))}
+                {cfg.column_mapping.map((m, i) => {
+                  const isFormula = m.formula !== undefined;
+                  return (
+                    <div key={i} className="grid grid-cols-[1fr_auto_1fr_auto] gap-2 items-center">
+                      {/* Source: file column name OR formula expression */}
+                      <div className="flex items-center gap-1 min-w-0">
+                        {isFormula ? (
+                          <input
+                            value={m.formula}
+                            onChange={e => updateMapping(i, { formula: e.target.value, fileCol: '' })}
+                            placeholder="contoh: InQty - OutQty"
+                            title="Rumus aritmatika menggunakan nama kolom di file"
+                            className="px-2 py-1.5 text-xs font-mono border border-indigo-300 rounded-md bg-indigo-50/40 focus:outline-none focus:ring-1 focus:ring-indigo-400 min-w-0 flex-1 w-0"
+                          />
+                        ) : (
+                          <input
+                            value={m.fileCol}
+                            onChange={e => updateMapping(i, { fileCol: e.target.value })}
+                            placeholder="Kolom file"
+                            className="px-2 py-1.5 text-xs font-mono border border-border rounded-md bg-background focus:outline-none focus:ring-1 focus:ring-primary/40 min-w-0 flex-1 w-0"
+                          />
+                        )}
+                        <button
+                          onClick={() => updateMapping(i, isFormula
+                            ? { formula: undefined, fileCol: '' }
+                            : { formula: '',       fileCol: '' }
+                          )}
+                          title={isFormula ? 'Beralih ke kolom langsung' : 'Beralih ke rumus (fx)'}
+                          className={`shrink-0 px-1.5 py-1 text-[10px] font-bold rounded transition-colors border ${
+                            isFormula
+                              ? 'bg-indigo-100 text-indigo-700 border-indigo-300 hover:bg-indigo-200'
+                              : 'text-muted-foreground border-border hover:bg-muted'
+                          }`}
+                        >
+                          fx
+                        </button>
+                      </div>
+                      <ArrowRight size={12} className="text-muted-foreground shrink-0" />
+                      <select
+                        value={m.tableCol}
+                        onChange={e => updateMapping(i, { tableCol: e.target.value })}
+                        className="px-2 py-1.5 text-xs font-mono border border-border rounded-md bg-background focus:outline-none focus:ring-1 focus:ring-primary/40 min-w-0"
+                      >
+                        <option value="">— pilih kolom —</option>
+                        {(tableCols.length > 0 ? tableCols : (folder.column_mapping ?? []).map(c => c.tableCol).filter(Boolean)).map(c => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                      <button onClick={() => removeMapping(i)} className="p-1 text-muted-foreground hover:text-destructive rounded transition-colors">
+                        <X size={13} />
+                      </button>
+                    </div>
+                  );
+                })}
                 <button
                   onClick={addMappingRow}
                   className="flex items-center gap-1.5 text-xs text-indigo-600 hover:text-indigo-800 font-semibold mt-1 transition-colors"

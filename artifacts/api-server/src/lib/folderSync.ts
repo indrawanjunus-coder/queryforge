@@ -290,7 +290,83 @@ export function startScheduler(
 
 const qi = (n: string) => `"${n.replace(/"/g, '""')}"`;
 
-export interface ColMapping { fileCol: string; tableCol: string; }
+export interface ColMapping {
+  fileCol: string;      // source column name in the file (ignored when formula is set)
+  tableCol: string;     // target column in the DB table
+  formula?: string;     // optional arithmetic expression over file column names, e.g. "InQty - OutQty"
+}
+
+/**
+ * Evaluate a simple arithmetic formula referencing file column names.
+ * Supports + - * / with correct operator precedence.
+ * Any column value that is null / "?" / non-numeric propagates as null.
+ */
+function evalFormula(
+  formula: string,
+  headersSortedByLength: string[],  // headers sorted longest-first for greedy match
+  headerNameToIdx: Map<string, number>,
+  row: (string | null)[]
+): string | null {
+  type Token = { kind: "val"; v: number | null } | { kind: "op"; op: string };
+  const tokens: Token[] = [];
+  let pos = 0;
+
+  while (pos < formula.length) {
+    if (formula[pos] === " ") { pos++; continue; }
+    if (["+", "-", "*", "/"].includes(formula[pos])) {
+      tokens.push({ kind: "op", op: formula[pos] });
+      pos++;
+      continue;
+    }
+    // Try to match a known header name (greedy — longest first)
+    let matched = false;
+    for (const name of headersSortedByLength) {
+      if (formula.startsWith(name, pos)) {
+        const idx = headerNameToIdx.get(name);
+        let v: number | null = null;
+        if (idx !== undefined) {
+          const raw = row[idx];
+          if (raw !== null && raw !== "?") {
+            const n = parseFloat(raw.replace(/,/g, ""));
+            v = isNaN(n) ? null : n;
+          }
+        }
+        tokens.push({ kind: "val", v });
+        pos += name.length;
+        matched = true;
+        break;
+      }
+    }
+    if (matched) continue;
+    // Try a numeric literal
+    const m = formula.slice(pos).match(/^(\d+\.?\d*)/);
+    if (m) { tokens.push({ kind: "val", v: parseFloat(m[1]) }); pos += m[1].length; continue; }
+    pos++; // skip unrecognised char
+  }
+
+  const vals = tokens.filter(t => t.kind === "val").map(t => (t as { kind: "val"; v: number | null }).v);
+  const ops  = tokens.filter(t => t.kind === "op").map(t => (t as { kind: "op"; op: string }).op);
+  if (vals.length === 0) return null;
+
+  // Two-pass evaluation: * / first, then + -
+  const ev = [...vals];
+  const eo = [...ops];
+  let i = 0;
+  while (i < eo.length) {
+    if (eo[i] === "*" || eo[i] === "/") {
+      const l = ev[i], r = ev[i + 1];
+      ev.splice(i, 2, l === null || r === null ? null : eo[i] === "*" ? l * r : r !== 0 ? l / r : null);
+      eo.splice(i, 1);
+    } else { i++; }
+  }
+  let result: number | null = ev[0] ?? null;
+  for (let j = 0; j < eo.length; j++) {
+    if (result === null || ev[j + 1] === null) { result = null; break; }
+    result = eo[j] === "+" ? result + ev[j + 1]! : result - ev[j + 1]!;
+  }
+  if (result === null) return null;
+  return Number.isInteger(result) ? String(result) : parseFloat(result.toFixed(10)).toString();
+}
 
 /** Sync table data from the latest file in its folder */
 export async function syncTableFromFolder(
@@ -312,15 +388,29 @@ export async function syncTableFromFolder(
   if (headers.length === 0) return { ok: false, inserted: 0, file: latest.name, error: "File tidak memiliki header" };
   if (rows.length === 0)    return { ok: false, inserted: 0, file: latest.name, error: "File tidak memiliki data" };
 
-  // Load column mapping from config (fileCol → tableCol)
+  // Load column mapping from config
   const cfgRow = await pool.query<{ column_mapping: ColMapping[] | null }>(
     `SELECT column_mapping FROM table_sync_config WHERE table_name=$1`, [tableName]
   );
   const mapping: ColMapping[] = cfgRow.rows[0]?.column_mapping ?? [];
-  const mappingMap = new Map(mapping.map(m => [m.fileCol.trim(), m.tableCol.trim()]));
 
-  // Apply mapping: replace file col name with target table col name when mapped
-  const mappedHeaders = headers.map(h => mappingMap.get(h) ?? h);
+  // Separate formula mappings from direct column→column mappings
+  const formulaForTableCol = new Map<string, string>(); // tableCol → expression
+  const directMappingMap   = new Map<string, string>(); // fileCol  → tableCol
+  for (const m of mapping) {
+    if (m.formula?.trim()) {
+      formulaForTableCol.set(m.tableCol.trim(), m.formula.trim());
+    } else if (m.fileCol?.trim()) {
+      directMappingMap.set(m.fileCol.trim(), m.tableCol.trim());
+    }
+  }
+
+  // Index headers by name for formula evaluation (longest first for greedy token match)
+  const headerNameToIdx       = new Map(headers.map((h, i) => [h, i]));
+  const headersSortedByLength = [...headers].sort((a, b) => b.length - a.length);
+
+  // Apply direct mappings to produce mapped header names
+  const mappedHeaders = headers.map(h => directMappingMap.get(h) ?? h);
 
   // Match mapped headers against actual table columns (excluding id)
   const colRes = await pool.query<{ column_name: string; data_type: string }>(
@@ -329,13 +419,19 @@ export async function syncTableFromFolder(
      ORDER BY ordinal_position`,
     [tableName]
   );
-  const validCols   = new Set(colRes.rows.map(r => r.column_name));
-  // Track which matched columns need value sanitisation
+  const validCols    = new Set(colRes.rows.map(r => r.column_name));
   const numericTypes = new Set(["integer","bigint","smallint","numeric","decimal","real","double precision","money"]);
   const dateTypes    = new Set(["date","timestamp without time zone","timestamp with time zone","timestamp"]);
-  const colTypeMap  = new Map(colRes.rows.map(r => [r.column_name, r.data_type]));
-  const matchedCols = mappedHeaders.filter(h => validCols.has(h));
-  const headerIdx   = matchedCols.map(c => mappedHeaders.indexOf(c));
+  const colTypeMap   = new Map(colRes.rows.map(r => [r.column_name, r.data_type]));
+
+  // Direct-matched columns
+  const directMatchedCols = mappedHeaders.filter(h => validCols.has(h));
+  const directHeaderIdx   = directMatchedCols.map(c => mappedHeaders.indexOf(c));
+
+  // Formula columns that target a valid table column
+  const formulaMatchedCols = [...formulaForTableCol.keys()].filter(tc => validCols.has(tc));
+
+  const matchedCols = [...directMatchedCols, ...formulaMatchedCols];
 
   if (matchedCols.length === 0) {
     return { ok: false, inserted: 0, file: latest.name, error: "Tidak ada kolom di file yang cocok dengan kolom tabel" };
@@ -361,27 +457,41 @@ export async function syncTableFromFolder(
       const params: (string | null)[] = [];
       let p = 1;
       for (const row of chunk) {
-        const ph = headerIdx.map((idx, colPos) => {
-          let val = row[idx];
-          const colType = colTypeMap.get(matchedCols[colPos]) ?? "";
-          // Strip thousand-separator commas from numeric columns (e.g. "31,950" → "31950")
-          if (val !== null && numericTypes.has(colType)) {
-            val = val.replace(/,(?=\d)/g, "");
+        const ph = matchedCols.map((col, colPos) => {
+          const colType = colTypeMap.get(col) ?? "";
+          let val: string | null;
+
+          if (colPos < directMatchedCols.length) {
+            // ── Direct column lookup ──────────────────────────────────────
+            val = row[directHeaderIdx[colPos]];
+            // Strip thousand-separator commas from numeric columns (e.g. "31,950" → "31950")
+            if (val !== null && numericTypes.has(colType)) {
+              val = val.replace(/,(?=\d)/g, "");
+            }
+          } else {
+            // ── Formula column ────────────────────────────────────────────
+            val = evalFormula(
+              formulaForTableCol.get(col)!,
+              headersSortedByLength,
+              headerNameToIdx,
+              row
+            );
           }
-          // Normalise SAP-style timestamps to ISO date for date columns
-          // e.g. "Sep 19, 2025, 12:00:00.0 AM" → "2025-09-19"
+
+          // Normalise SAP-style timestamps to ISO date for date columns.
           // Unparseable values (SAP null placeholder "?", etc.) become NULL.
           if (val !== null && dateTypes.has(colType)) {
             const stripped = val.replace(/,\s*\d{1,2}:\d{2}:\d{2}(\.\d+)?\s*(AM|PM)?$/i, "").trim();
             const d = new Date(stripped);
             val = isNaN(d.getTime())
-              ? null                              // treat unrecognised values as NULL
+              ? null
               : colType === "date"
-                ? d.toISOString().slice(0, 10)   // YYYY-MM-DD
-                : d.toISOString();               // full ISO for timestamp
+                ? d.toISOString().slice(0, 10)
+                : d.toISOString();
           }
+
           params.push(val);
-          return `$${p++}`;
+          return '$' + p++;
         });
         valueParts.push(`(${ph.join(", ")})`);
       }
