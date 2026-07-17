@@ -10,7 +10,7 @@ import { toast } from 'sonner';
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 /* ── Types ───────────────────────────────────────────────────────────────── */
-interface ColMapping { fileCol: string; tableCol: string; formula?: string; }
+interface ColMapping { fileCol: string; tableCol: string; formula?: string; staticValue?: string; }
 
 interface FolderConfig {
   id: number;
@@ -736,14 +736,40 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
                 </div>
                 {cfg.column_mapping.map((m, i) => {
                   const isFormula = m.formula !== undefined;
+                  const isStatic  = m.staticValue !== undefined;
+                  // Cycle: direct → formula → static → direct
+                  const cycleMode = () => {
+                    if (isStatic)  return updateMapping(i, { staticValue: undefined, formula: undefined, fileCol: '' });
+                    if (isFormula) return updateMapping(i, { formula: undefined, staticValue: '', fileCol: '' });
+                    return updateMapping(i, { formula: '', staticValue: undefined, fileCol: '' });
+                  };
+                  const modeLabel = isStatic ? '=' : isFormula ? 'fx' : 'A';
+                  const modeTitle = isStatic
+                    ? 'Nilai statis — klik untuk beralih ke kolom langsung'
+                    : isFormula
+                    ? 'Rumus — klik untuk beralih ke nilai statis'
+                    : 'Kolom file — klik untuk beralih ke rumus (fx)';
+                  const modeCls = isStatic
+                    ? 'bg-emerald-100 text-emerald-700 border-emerald-300 hover:bg-emerald-200'
+                    : isFormula
+                    ? 'bg-indigo-100 text-indigo-700 border-indigo-300 hover:bg-indigo-200'
+                    : 'text-muted-foreground border-border hover:bg-muted';
                   return (
                     <div key={i} className="grid grid-cols-[1fr_auto_1fr_auto] gap-2 items-center">
-                      {/* Source: file column name OR formula expression */}
+                      {/* Source: file column / formula / static value */}
                       <div className="flex items-center gap-1 min-w-0">
-                        {isFormula ? (
+                        {isStatic ? (
+                          <input
+                            value={m.staticValue}
+                            onChange={e => updateMapping(i, { staticValue: e.target.value, fileCol: '', formula: undefined })}
+                            placeholder="nilai tetap, contoh: BC 2.0"
+                            title="Nilai statis yang disisipkan sama untuk setiap baris"
+                            className="px-2 py-1.5 text-xs font-mono border border-emerald-300 rounded-md bg-emerald-50/40 focus:outline-none focus:ring-1 focus:ring-emerald-400 min-w-0 flex-1 w-0"
+                          />
+                        ) : isFormula ? (
                           <input
                             value={m.formula}
-                            onChange={e => updateMapping(i, { formula: e.target.value, fileCol: '' })}
+                            onChange={e => updateMapping(i, { formula: e.target.value, fileCol: '', staticValue: undefined })}
                             placeholder="contoh: InQty - OutQty"
                             title="Rumus aritmatika menggunakan nama kolom di file"
                             className="px-2 py-1.5 text-xs font-mono border border-indigo-300 rounded-md bg-indigo-50/40 focus:outline-none focus:ring-1 focus:ring-indigo-400 min-w-0 flex-1 w-0"
@@ -751,24 +777,17 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
                         ) : (
                           <input
                             value={m.fileCol}
-                            onChange={e => updateMapping(i, { fileCol: e.target.value })}
+                            onChange={e => updateMapping(i, { fileCol: e.target.value, staticValue: undefined, formula: undefined })}
                             placeholder="Kolom file"
                             className="px-2 py-1.5 text-xs font-mono border border-border rounded-md bg-background focus:outline-none focus:ring-1 focus:ring-primary/40 min-w-0 flex-1 w-0"
                           />
                         )}
                         <button
-                          onClick={() => updateMapping(i, isFormula
-                            ? { formula: undefined, fileCol: '' }
-                            : { formula: '',       fileCol: '' }
-                          )}
-                          title={isFormula ? 'Beralih ke kolom langsung' : 'Beralih ke rumus (fx)'}
-                          className={`shrink-0 px-1.5 py-1 text-[10px] font-bold rounded transition-colors border ${
-                            isFormula
-                              ? 'bg-indigo-100 text-indigo-700 border-indigo-300 hover:bg-indigo-200'
-                              : 'text-muted-foreground border-border hover:bg-muted'
-                          }`}
+                          onClick={cycleMode}
+                          title={modeTitle}
+                          className={`shrink-0 px-1.5 py-1 text-[10px] font-bold rounded transition-colors border ${modeCls}`}
                         >
-                          fx
+                          {modeLabel}
                         </button>
                       </div>
                       <ArrowRight size={12} className="text-muted-foreground shrink-0" />

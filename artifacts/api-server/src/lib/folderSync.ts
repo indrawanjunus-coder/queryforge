@@ -438,14 +438,19 @@ export async function syncTableFromFolder(
   );
   const mapping: ColMapping[] = cfgRow.rows[0]?.column_mapping ?? [];
 
-  // Separate formula mappings from direct column→column mappings
-  const formulaForTableCol = new Map<string, string>(); // tableCol → expression
-  const directMappingMap   = new Map<string, string>(); // fileCol  → tableCol
+  // Separate formula / static / direct column→column mappings
+  const formulaForTableCol  = new Map<string, string>(); // tableCol → expression
+  const staticValueForCol   = new Map<string, string>(); // tableCol → literal value
+  const directMappingMap    = new Map<string, string>(); // fileCol  → tableCol
   for (const m of mapping) {
+    const tc = m.tableCol?.trim();
+    if (!tc) continue;
     if (m.formula?.trim()) {
-      formulaForTableCol.set(m.tableCol.trim(), m.formula.trim());
+      formulaForTableCol.set(tc, m.formula.trim());
+    } else if (m.staticValue !== undefined) {
+      staticValueForCol.set(tc, m.staticValue);
     } else if (m.fileCol?.trim()) {
-      directMappingMap.set(m.fileCol.trim(), m.tableCol.trim());
+      directMappingMap.set(m.fileCol.trim(), tc);
     }
   }
 
@@ -474,8 +479,10 @@ export async function syncTableFromFolder(
 
   // Formula columns that target a valid table column
   const formulaMatchedCols = [...formulaForTableCol.keys()].filter(tc => validCols.has(tc));
+  // Static-value columns that target a valid table column
+  const staticMatchedCols  = [...staticValueForCol.keys()].filter(tc => validCols.has(tc));
 
-  const matchedCols = [...directMatchedCols, ...formulaMatchedCols];
+  const matchedCols = [...directMatchedCols, ...formulaMatchedCols, ...staticMatchedCols];
 
   if (matchedCols.length === 0) {
     return { ok: false, inserted: 0, file: latest.name, error: "Tidak ada kolom di file yang cocok dengan kolom tabel" };
@@ -517,7 +524,7 @@ export async function syncTableFromFolder(
             if (val !== null && !numericTypes.has(colType) && /^\d{1,3}(,\d{3})+(\.\d+)?$/.test(val)) {
               val = val.replace(/,/g, "");
             }
-          } else {
+          } else if (colPos < directMatchedCols.length + formulaMatchedCols.length) {
             // ── Formula column ────────────────────────────────────────────
             val = evalFormula(
               formulaForTableCol.get(col)!,
@@ -525,6 +532,9 @@ export async function syncTableFromFolder(
               headerNameToIdx,
               row
             );
+          } else {
+            // ── Static value column ───────────────────────────────────────
+            val = staticValueForCol.get(col) ?? null;
           }
 
           // Normalise SAP-style timestamps to ISO date for date columns.
