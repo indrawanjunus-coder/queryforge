@@ -19,9 +19,18 @@ function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
 
-function validateAlias(alias: string): string {
+/** Strict: table aliases and column names used in JOIN / WHERE — no spaces */
+function validateIdent(alias: string): string {
   if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(alias)) {
     throw new Error(`Invalid identifier: ${alias}`);
+  }
+  return alias;
+}
+
+/** Relaxed: display aliases used only inside AS "…" — allow spaces & common chars */
+function validateDisplayAlias(alias: string): string {
+  if (!/^[a-zA-Z0-9_][\w\s\-()/%.]*$/.test(alias)) {
+    throw new Error(`Invalid display alias: ${alias}`);
   }
   return alias;
 }
@@ -47,7 +56,7 @@ export function buildReportSQL(def: ReportDefinition, limit?: number, offset?: n
   // Validate and build FROM clause
   const primaryTable = tables[0];
   validateTableName(primaryTable.tableName);
-  validateAlias(primaryTable.alias);
+  validateIdent(primaryTable.alias);
 
   const schemaPrefix = primaryTable.schemaName ? `${quoteIdent(primaryTable.schemaName)}.` : "";
   let fromClause = `${schemaPrefix}${quoteIdent(primaryTable.tableName)} AS ${quoteIdent(primaryTable.alias)}`;
@@ -61,12 +70,12 @@ export function buildReportSQL(def: ReportDefinition, limit?: number, offset?: n
     const jt = join.joinType.toUpperCase();
     if (!ALLOWED_JOIN_TYPES.has(jt)) throw new Error(`Invalid join type: ${join.joinType}`);
 
-    validateAlias(join.fromAlias);
-    validateAlias(join.toAlias);
-    validateAlias(join.fromColumn);
-    validateAlias(join.toColumn);
+    validateIdent(join.fromAlias);
+    validateIdent(join.toAlias);
+    validateIdent(join.fromColumn);
+    validateIdent(join.toColumn);
     validateTableName(joinTable.tableName);
-    validateAlias(joinTable.alias);
+    validateIdent(joinTable.alias);
 
     const jSchemaPrefix = joinTable.schemaName ? `${quoteIdent(joinTable.schemaName)}.` : "";
     joinClauses.push(
@@ -78,9 +87,9 @@ export function buildReportSQL(def: ReportDefinition, limit?: number, offset?: n
   const selectCols: string[] = [];
   for (const field of fields) {
     if (field.visible === false) continue;
-    validateAlias(field.tableAlias);
-    validateAlias(field.columnName);
-    validateAlias(field.alias);
+    validateIdent(field.tableAlias);
+    validateIdent(field.columnName);
+    validateDisplayAlias(field.alias);
 
     const colRef = `${quoteIdent(field.tableAlias)}.${quoteIdent(field.columnName)}`;
 
@@ -97,7 +106,7 @@ export function buildReportSQL(def: ReportDefinition, limit?: number, offset?: n
   for (const formula of formulas) {
     // Only allow safe characters in expressions
     const safeExpr = formula.expression.replace(/[^a-zA-Z0-9_\s+\-*/.(),'"<>=!%]/g, "");
-    const alias = validateAlias(formula.alias || formula.name.replace(/\s+/g, "_"));
+    const alias = validateDisplayAlias(formula.alias || formula.name.replace(/\s+/g, "_"));
     selectCols.push(`(${safeExpr}) AS ${quoteIdent(alias)}`);
   }
 
@@ -108,8 +117,8 @@ export function buildReportSQL(def: ReportDefinition, limit?: number, offset?: n
   const ALLOWED_OPS = new Set(["=", "!=", ">", "<", ">=", "<=", "LIKE", "IN", "IS NULL", "IS NOT NULL"]);
 
   for (const filter of filters) {
-    validateAlias(filter.tableAlias);
-    validateAlias(filter.columnName);
+    validateIdent(filter.tableAlias);
+    validateIdent(filter.columnName);
 
     if (!ALLOWED_OPS.has(filter.operator)) throw new Error(`Invalid operator: ${filter.operator}`);
 
