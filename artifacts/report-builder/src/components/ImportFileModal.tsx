@@ -1,7 +1,7 @@
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
 import {
   Upload, X, Loader2, CheckCircle, FileSpreadsheet,
-  FileText, AlertTriangle, ChevronDown, Eye, EyeOff,
+  FileText, AlertTriangle, ChevronDown, Eye, EyeOff, RefreshCcw,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -21,8 +21,8 @@ const TYPE_COLOR: Record<string, string> = {
 
 interface ColDef {
   originalIndex: number;
-  name:          string;    // editable identifier
-  originalName:  string;    // header from file (display only)
+  name:          string;
+  originalName:  string;
   type:          string;
   include:       boolean;
 }
@@ -41,22 +41,57 @@ type Step = 'upload' | 'parsing' | 'configure' | 'importing' | 'done';
 interface Props { onClose: () => void; onSuccess: (tableName: string, rows: number) => void; }
 
 export function ImportFileModal({ onClose, onSuccess }: Props) {
-  const [step, setStep]           = useState<Step>('upload');
-  const [dragging, setDragging]   = useState(false);
-  const [file, setFile]           = useState<File | null>(null);
+  const [step, setStep]               = useState<Step>('upload');
+  const [dragging, setDragging]       = useState(false);
+  const [file, setFile]               = useState<File | null>(null);
   const [parseResult, setParseResult] = useState<ParseResult | null>(null);
-  const [tableName, setTableName] = useState('');
-  const [cols, setCols]           = useState<ColDef[]>([]);
+  const [tableName, setTableName]     = useState('');
+  const [cols, setCols]               = useState<ColDef[]>([]);
   const [showPreview, setShowPreview] = useState(true);
-  const [error, setError]         = useState('');
-  const [nameError, setNameError] = useState('');
+  const [error, setError]             = useState('');
+  const [nameError, setNameError]     = useState('');
+
+  // Table existence check
+  const [existCheck, setExistCheck]   = useState<{ exists: boolean; columns: string[] } | null>(null);
+  const [checkLoading, setCheckLoading] = useState(false);
+  const checkTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const inputRef = useRef<HTMLInputElement>(null);
+
+  /* ── Check if table name already exists ───────────────────────────────── */
+  const checkTableExists = useCallback(async (name: string) => {
+    if (!name || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) {
+      setExistCheck(null); return;
+    }
+    setCheckLoading(true);
+    try {
+      const r = await fetch(`${BASE}/api/db-admin/tables/${name}/exists`, { credentials: 'include' });
+      const d = await r.json();
+      setExistCheck(r.ok ? d : null);
+    } catch {
+      setExistCheck(null);
+    } finally {
+      setCheckLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (step !== 'configure') return;
+    if (checkTimeout.current) clearTimeout(checkTimeout.current);
+    checkTimeout.current = setTimeout(() => checkTableExists(tableName), 400);
+    return () => { if (checkTimeout.current) clearTimeout(checkTimeout.current); };
+  }, [tableName, step, checkTableExists]);
+
+  /* In update mode, highlight which columns will actually be inserted */
+  const matchedCols = existCheck?.exists
+    ? new Set(existCheck.columns)
+    : null;
 
   /* ── File pick / drop ─────────────────────────────────────────────────── */
   const acceptFile = useCallback(async (f: File) => {
     const ext = f.name.split('.').pop()?.toLowerCase() ?? '';
     if (!['csv', 'xlsx', 'xls', 'ods', 'tsv', 'txt'].includes(ext)) {
-      setError('Format tidak didukung. Gunakan CSV atau Excel (xlsx/xls).'); return;
+      setError('Format tidak didukung. Gunakan CSV, TXT, atau Excel (xlsx/xls).'); return;
     }
     setError(''); setFile(f); setStep('parsing');
 
@@ -76,7 +111,6 @@ export function ImportFileModal({ onClose, onSuccess }: Props) {
         type:         d.types[i],
         include:      true,
       })));
-      // Suggest table name from filename
       const suggested = f.name
         .replace(/\.[^.]+$/, '')
         .toLowerCase()
@@ -108,15 +142,27 @@ export function ImportFileModal({ onClose, onSuccess }: Props) {
     const nameOk = /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(tableName);
     if (!nameOk) { setNameError('Gunakan huruf, angka, underscore. Tidak boleh diawali angka.'); return; }
     if (!cols.some(c => c.include)) { toast.error('Pilih minimal satu kolom'); return; }
+
+    const mode = existCheck?.exists ? 'update' : 'create';
+
+    // In update mode, only include cols that exist in the target table
+    const finalCols = mode === 'update'
+      ? cols.map(c => ({ ...c, include: c.include && (matchedCols?.has(c.name) ?? false) }))
+      : cols;
+
+    if (mode === 'update' && !finalCols.some(c => c.include)) {
+      toast.error('Tidak ada kolom yang cocok dengan tabel yang ada. Ubah nama kolom atau gunakan mode Buat Tabel.'); return;
+    }
+
     setNameError(''); setStep('importing');
     try {
       const r = await fetch(`${BASE}/api/db-admin/create-from-data`, {
         method: 'POST', credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ parseId: parseResult.parseId, tableName, columns: cols }),
+        body: JSON.stringify({ parseId: parseResult.parseId, tableName, columns: finalCols, mode }),
       });
       const d = await r.json();
-      if (!r.ok) throw new Error(d.error ?? 'Gagal membuat tabel');
+      if (!r.ok) throw new Error(d.error ?? 'Gagal mengimport');
       setStep('done');
       onSuccess(d.tableName, d.inserted);
     } catch (err: any) {
@@ -124,8 +170,9 @@ export function ImportFileModal({ onClose, onSuccess }: Props) {
     }
   };
 
-  const allIncluded    = cols.every(c => c.include);
-  const includedCount  = cols.filter(c => c.include).length;
+  const allIncluded   = cols.every(c => c.include);
+  const includedCount = cols.filter(c => c.include).length;
+  const isUpdateMode  = existCheck?.exists === true;
 
   /* ════════════════════════════════════════════════════════════════════════ */
   return (
@@ -137,7 +184,9 @@ export function ImportFileModal({ onClose, onSuccess }: Props) {
         <div className="flex items-center justify-between px-6 py-4 border-b border-border shrink-0">
           <div className="flex items-center gap-2">
             <FileSpreadsheet size={20} className="text-primary" />
-            <h2 className="font-bold text-base">Import File sebagai Tabel Baru</h2>
+            <h2 className="font-bold text-base">
+              {isUpdateMode ? 'Update Data Tabel' : 'Import File sebagai Tabel Baru'}
+            </h2>
           </div>
           {step !== 'importing' && (
             <button onClick={onClose} className="text-muted-foreground hover:text-foreground"><X size={18} /></button>
@@ -146,7 +195,7 @@ export function ImportFileModal({ onClose, onSuccess }: Props) {
 
         {/* Step indicator */}
         <div className="shrink-0 px-6 pt-3 pb-0 flex items-center gap-2 text-xs text-muted-foreground">
-          {(['upload','configure','done'] as const).map((s, i) => {
+          {(['upload', 'configure', 'done'] as const).map((s, i) => {
             const label = ['Upload File', 'Konfigurasi', 'Selesai'][i];
             const active = step === s || (step === 'parsing' && s === 'upload') || (step === 'importing' && s === 'configure');
             const done   = (i === 0 && ['configure','importing','done'].includes(step))
@@ -190,7 +239,9 @@ export function ImportFileModal({ onClose, onSuccess }: Props) {
                     </div>
                     <div className="text-center">
                       <p className="font-semibold text-sm text-foreground">Seret file ke sini atau klik untuk memilih</p>
-                      <p className="text-xs text-muted-foreground mt-1">CSV, Excel (.xlsx / .xls), ODS — maks 50 MB</p>
+                      <p className="text-xs text-muted-foreground mt-1">
+                        CSV, TXT (semicolon/tab), Excel (.xlsx / .xls), ODS — maks 50 MB
+                      </p>
                     </div>
                   </>
                 )}
@@ -198,157 +249,147 @@ export function ImportFileModal({ onClose, onSuccess }: Props) {
               <input ref={inputRef} type="file"
                 accept=".csv,.xlsx,.xls,.ods,.tsv,.txt"
                 className="hidden" onChange={onFileChange} />
-
               {error && (
-                <div className="flex items-start gap-2 bg-destructive/10 border border-destructive/20 text-destructive text-sm px-4 py-3 rounded-lg">
-                  <AlertTriangle size={15} className="shrink-0 mt-0.5" />{error}
+                <div className="flex items-center gap-2 text-sm text-destructive bg-destructive/10 px-3 py-2 rounded-lg">
+                  <AlertTriangle size={15} /> {error}
                 </div>
               )}
-
-              {/* Format hints */}
-              <div className="grid grid-cols-2 gap-3">
-                {[
-                  { icon: FileText,        label: 'CSV / TSV', desc: 'Baris pertama sebagai header kolom' },
-                  { icon: FileSpreadsheet, label: 'Excel (xlsx/xls)', desc: 'Sheet pertama, baris pertama header' },
-                ].map(({ icon: Icon, label, desc }) => (
-                  <div key={label} className="flex items-start gap-3 p-3 rounded-lg border border-border bg-muted/20">
-                    <Icon size={18} className="text-muted-foreground shrink-0 mt-0.5" />
-                    <div>
-                      <p className="text-xs font-semibold text-foreground">{label}</p>
-                      <p className="text-xs text-muted-foreground mt-0.5">{desc}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
             </div>
           )}
 
           {/* ── CONFIGURE step ── */}
           {(step === 'configure' || step === 'importing') && parseResult && (
-            <div className="p-6 space-y-5">
-              {/* File summary */}
-              <div className="flex items-center gap-3 p-3 rounded-lg bg-emerald-50 border border-emerald-200">
-                <CheckCircle size={18} className="text-emerald-600 shrink-0" />
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-semibold text-emerald-800 truncate">{file?.name}</p>
-                  <p className="text-xs text-emerald-700">
-                    {parseResult.totalRows.toLocaleString()} baris · {parseResult.headers.length} kolom terdeteksi
-                  </p>
+            <div className="p-6 flex flex-col gap-5">
+
+              {/* Table name + mode badge */}
+              <div className="flex flex-col gap-1.5">
+                <label className="text-sm font-medium text-foreground">Nama Tabel</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    value={tableName}
+                    onChange={e => { setTableName(e.target.value); setNameError(''); }}
+                    placeholder="nama_tabel"
+                    className={`flex-1 border rounded-lg px-3 py-2 text-sm font-mono bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 ${nameError ? 'border-destructive' : 'border-border'}`}
+                  />
+                  {checkLoading && <RefreshCcw size={14} className="animate-spin text-muted-foreground" />}
+                  {!checkLoading && existCheck?.exists && (
+                    <span className="text-xs font-semibold px-2 py-1 rounded-full bg-amber-100 text-amber-700 border border-amber-200 whitespace-nowrap">
+                      ⚠ Tabel sudah ada → Update
+                    </span>
+                  )}
+                  {!checkLoading && existCheck?.exists === false && (
+                    <span className="text-xs font-semibold px-2 py-1 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+                      ✓ Buat Tabel Baru
+                    </span>
+                  )}
                 </div>
-                <button onClick={() => { setStep('upload'); setFile(null); setParseResult(null); }}
-                  className="text-xs text-muted-foreground hover:text-foreground underline shrink-0">
-                  Ganti file
-                </button>
+                {nameError && <p className="text-xs text-destructive">{nameError}</p>}
+
+                {/* Update mode info banner */}
+                {isUpdateMode && (
+                  <div className="mt-1 flex items-start gap-2 text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-3 py-2.5">
+                    <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Mode Update:</strong> semua data lama di tabel <code className="font-mono">{tableName}</code> akan dihapus
+                      dan diganti dengan {parseResult.totalRows.toLocaleString()} baris baru.
+                      Hanya kolom yang namanya cocok yang akan diimport.
+                    </span>
+                  </div>
+                )}
               </div>
 
-              {/* Table name */}
-              <div>
-                <label className="text-sm font-semibold block mb-1.5">Nama Tabel Baru</label>
-                <input value={tableName} onChange={e => { setTableName(e.target.value); setNameError(''); }}
-                  placeholder="contoh: data_penjualan"
-                  className="w-full px-3 py-2 border border-border rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-primary/40" />
-                {nameError && <p className="text-xs text-destructive mt-1">{nameError}</p>}
-                <p className="text-xs text-muted-foreground mt-1">
-                  Kolom <code className="bg-muted px-1 rounded">id SERIAL PRIMARY KEY</code> ditambahkan otomatis
-                </p>
+              {/* File info */}
+              <div className="flex items-center gap-3 text-sm text-muted-foreground bg-muted/40 rounded-lg px-4 py-2.5">
+                <FileText size={16} className="text-primary shrink-0" />
+                <span className="truncate font-medium text-foreground">{file?.name}</span>
+                <span className="ml-auto shrink-0 font-semibold text-foreground">
+                  {parseResult.totalRows.toLocaleString()} baris
+                </span>
               </div>
 
-              {/* Column editor */}
+              {/* Column list */}
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <label className="text-sm font-semibold">
-                    Kolom <span className="text-muted-foreground font-normal">({includedCount}/{cols.length} dipilih)</span>
+                  <label className="text-sm font-medium text-foreground">
+                    Kolom ({includedCount} dipilih)
                   </label>
-                  <button onClick={() => setCols(p => p.map(c => ({ ...c, include: !allIncluded })))}
+                  <button onClick={() => setCols(c => c.map(x => ({ ...x, include: !allIncluded })))}
                     className="text-xs text-primary hover:underline">
                     {allIncluded ? 'Hapus semua' : 'Pilih semua'}
                   </button>
                 </div>
+                <div className="border border-border rounded-xl overflow-hidden divide-y divide-border">
+                  {cols.map((col, idx) => {
+                    const willImport  = !isUpdateMode || (matchedCols?.has(col.name) ?? false);
+                    const notMatching = isUpdateMode && col.include && !willImport;
+                    return (
+                      <div key={idx}
+                        className={`flex items-center gap-3 px-4 py-2.5 text-sm transition-colors ${
+                          col.include ? 'bg-background' : 'bg-muted/30 opacity-60'
+                        } ${notMatching ? 'bg-amber-50/50' : ''}`}
+                      >
+                        <input type="checkbox" checked={col.include}
+                          onChange={e => setCols(c => c.map((x, i) => i === idx ? { ...x, include: e.target.checked } : x))}
+                          className="rounded" />
+                        <div className="flex-1 min-w-0">
+                          <input
+                            value={col.name}
+                            onChange={e => setCols(c => c.map((x, i) => i === idx ? { ...x, name: e.target.value } : x))}
+                            className="font-mono text-xs bg-transparent border-b border-dashed border-border focus:outline-none focus:border-primary w-full"
+                          />
+                          <span className="text-xs text-muted-foreground truncate block">{col.originalName}</span>
+                        </div>
+                        <select
+                          value={col.type}
+                          onChange={e => setCols(c => c.map((x, i) => i === idx ? { ...x, type: e.target.value } : x))}
+                          className={`text-xs px-1.5 py-0.5 rounded font-medium border-0 ${TYPE_COLOR[col.type] ?? 'bg-muted text-muted-foreground'}`}
+                        >
+                          {PG_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+                        </select>
+                        {isUpdateMode && col.include && (
+                          <span className={`text-xs px-1.5 py-0.5 rounded font-medium ${
+                            willImport
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-amber-100 text-amber-700'
+                          }`}>
+                            {willImport ? '✓ cocok' : '⚠ tidak ada'}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
 
-                <div className="border border-border rounded-xl overflow-hidden">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="bg-muted/50 border-b border-border">
-                        <th className="w-8 px-3 py-2"><input type="checkbox" className="w-3.5 h-3.5 accent-primary"
-                          checked={allIncluded} onChange={() => setCols(p => p.map(c => ({ ...c, include: !allIncluded })))} /></th>
-                        <th className="text-left px-3 py-2 text-muted-foreground font-semibold uppercase tracking-wide">Header di File</th>
-                        <th className="text-left px-3 py-2 text-muted-foreground font-semibold uppercase tracking-wide">Nama Kolom DB</th>
-                        <th className="text-left px-3 py-2 text-muted-foreground font-semibold uppercase tracking-wide">Tipe Data</th>
+              {/* Preview toggle */}
+              <button onClick={() => setShowPreview(p => !p)}
+                className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors self-start">
+                {showPreview ? <EyeOff size={14} /> : <Eye size={14} />}
+                {showPreview ? 'Sembunyikan' : 'Tampilkan'} preview (10 baris pertama)
+              </button>
+
+              {showPreview && parseResult.preview.length > 0 && (
+                <div className="border border-border rounded-xl overflow-auto max-h-52 text-xs">
+                  <table className="min-w-max w-full">
+                    <thead className="bg-muted/60 sticky top-0">
+                      <tr>
+                        {parseResult.headers.map((h, i) => (
+                          <th key={i} className="px-3 py-2 text-left font-semibold text-muted-foreground border-r border-border last:border-0 whitespace-nowrap">{h}</th>
+                        ))}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border">
-                      {cols.map((col, i) => (
-                        <tr key={i} className={`transition-colors ${col.include ? 'bg-card hover:bg-muted/20' : 'bg-muted/30 opacity-50'}`}>
-                          <td className="px-3 py-2 text-center">
-                            <input type="checkbox" className="w-3.5 h-3.5 accent-primary"
-                              checked={col.include}
-                              onChange={() => setCols(p => p.map((c, j) => j === i ? { ...c, include: !c.include } : c))} />
-                          </td>
-                          <td className="px-3 py-2 text-muted-foreground font-mono truncate max-w-[180px]" title={col.originalName}>
-                            {col.originalName}
-                          </td>
-                          <td className="px-3 py-2">
-                            <input
-                              value={col.name}
-                              onChange={e => setCols(p => p.map((c, j) => j === i ? { ...c, name: e.target.value.replace(/[^a-z0-9_]/g, '_').replace(/^(\d)/, '_$1') } : c))}
-                              disabled={!col.include}
-                              className="font-mono w-full bg-transparent border-0 border-b border-dashed border-border focus:outline-none focus:border-primary py-0.5 text-xs disabled:opacity-50"
-                            />
-                          </td>
-                          <td className="px-3 py-2">
-                            <select value={col.type} disabled={!col.include}
-                              onChange={e => setCols(p => p.map((c, j) => j === i ? { ...c, type: e.target.value } : c))}
-                              className="text-xs px-1.5 py-0.5 rounded border border-border bg-card focus:outline-none disabled:opacity-50">
-                              {PG_TYPES.map(t => (
-                                <option key={t} value={t}>{t}</option>
-                              ))}
-                            </select>
-                            <span className={`ml-1.5 text-[10px] px-1.5 py-0.5 rounded font-medium ${TYPE_COLOR[col.type] ?? 'bg-gray-100 text-gray-600'}`}>
-                              {col.type === parseResult.types[col.originalIndex] ? 'auto' : 'manual'}
-                            </span>
-                          </td>
+                      {parseResult.preview.map((row, ri) => (
+                        <tr key={ri} className="hover:bg-muted/20">
+                          {parseResult.headers.map((h, ci) => (
+                            <td key={ci} className="px-3 py-1.5 border-r border-border last:border-0 max-w-[200px] truncate">{row[h] ?? ''}</td>
+                          ))}
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-              </div>
-
-              {/* Data preview */}
-              <div>
-                <button onClick={() => setShowPreview(p => !p)}
-                  className="flex items-center gap-1.5 text-sm font-semibold mb-2 hover:text-primary transition-colors">
-                  {showPreview ? <EyeOff size={14} /> : <Eye size={14} />}
-                  Preview Data ({Math.min(10, parseResult.totalRows)} baris pertama)
-                  <ChevronDown size={14} className={`transition-transform ${showPreview ? 'rotate-180' : ''}`} />
-                </button>
-                {showPreview && (
-                  <div className="border border-border rounded-xl overflow-auto max-h-48">
-                    <table className="text-xs whitespace-nowrap">
-                      <thead>
-                        <tr className="bg-muted/50 border-b border-border">
-                          {cols.filter(c => c.include).map((col, i) => (
-                            <th key={i} className="px-3 py-2 text-left font-semibold text-muted-foreground sticky top-0 bg-muted/50">
-                              {col.name}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border">
-                        {parseResult.preview.map((row, ri) => (
-                          <tr key={ri} className="hover:bg-muted/20">
-                            {cols.filter(c => c.include).map((col, ci) => (
-                              <td key={ci} className="px-3 py-1.5 font-mono text-foreground/80 max-w-[200px] truncate">
-                                {row[col.originalName] || <span className="text-muted-foreground/50 italic">null</span>}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
+              )}
             </div>
           )}
 
@@ -356,12 +397,10 @@ export function ImportFileModal({ onClose, onSuccess }: Props) {
           {step === 'importing' && (
             <div className="flex flex-col items-center justify-center py-16 gap-4">
               <Loader2 size={40} className="animate-spin text-primary" />
-              <div className="text-center">
-                <p className="font-semibold text-sm">Membuat tabel dan mengimport data…</p>
-                <p className="text-xs text-muted-foreground mt-1">
-                  {parseResult?.totalRows.toLocaleString()} baris sedang diproses
-                </p>
-              </div>
+              <p className="text-sm font-semibold">
+                {isUpdateMode ? 'Mengupdate' : 'Mengimport'} {parseResult?.totalRows.toLocaleString()} baris…
+              </p>
+              <p className="text-xs text-muted-foreground">Proses mungkin butuh beberapa saat</p>
             </div>
           )}
 
@@ -372,10 +411,12 @@ export function ImportFileModal({ onClose, onSuccess }: Props) {
                 <CheckCircle size={32} className="text-emerald-600" />
               </div>
               <div className="text-center">
-                <p className="text-lg font-bold text-foreground">Import Berhasil!</p>
+                <p className="text-lg font-bold text-foreground">
+                  {isUpdateMode ? 'Update Berhasil!' : 'Import Berhasil!'}
+                </p>
                 <p className="text-sm text-muted-foreground mt-1">
-                  Tabel <code className="bg-muted px-1.5 py-0.5 rounded font-mono text-foreground">{tableName}</code> dibuat
-                  dengan {parseResult?.totalRows.toLocaleString()} baris data.
+                  Tabel <code className="bg-muted px-1.5 py-0.5 rounded font-mono text-foreground">{tableName}</code>
+                  {' '}{isUpdateMode ? 'diperbarui' : 'dibuat'} dengan {parseResult?.totalRows.toLocaleString()} baris data.
                 </p>
               </div>
             </div>
@@ -391,10 +432,17 @@ export function ImportFileModal({ onClose, onSuccess }: Props) {
             </button>
             {step === 'configure' && (
               <button onClick={handleImport}
-                disabled={!tableName || includedCount === 0}
-                className="px-5 py-2 text-sm font-semibold bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 disabled:opacity-60 flex items-center gap-2 shadow">
-                <Upload size={14} />
-                Buat Tabel &amp; Import {parseResult?.totalRows.toLocaleString()} Baris
+                disabled={!tableName || includedCount === 0 || checkLoading}
+                className={`px-5 py-2 text-sm font-semibold rounded-lg disabled:opacity-60 flex items-center gap-2 shadow text-primary-foreground ${
+                  isUpdateMode
+                    ? 'bg-amber-500 hover:bg-amber-600'
+                    : 'bg-primary hover:bg-primary/90'
+                }`}>
+                {isUpdateMode ? (
+                  <><RefreshCcw size={14} /> Truncate &amp; Reimport {parseResult?.totalRows.toLocaleString()} Baris</>
+                ) : (
+                  <><Upload size={14} /> Buat Tabel &amp; Import {parseResult?.totalRows.toLocaleString()} Baris</>
+                )}
               </button>
             )}
           </div>

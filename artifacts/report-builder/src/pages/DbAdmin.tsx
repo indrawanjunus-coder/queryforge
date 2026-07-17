@@ -398,7 +398,7 @@ export default function DbAdmin() {
       )}
 
       {/* ─── hidden CSV input ─────────────────────────────────────────── */}
-      <input ref={fileRef} type="file" accept=".csv" className="hidden" onChange={handleImportCSV} />
+      <input ref={fileRef} type="file" accept=".csv,.txt,.tsv" className="hidden" onChange={handleImportCSV} />
 
       {/* ─── Create Table Modal ───────────────────────────────────────── */}
       {showCreate && (
