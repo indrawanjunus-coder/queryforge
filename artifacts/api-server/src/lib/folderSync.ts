@@ -13,10 +13,24 @@ function assertUnderBase(base: string, resolved: string): void {
   }
 }
 
+/**
+ * Return the effective folder path for a table.
+ * If a custom absolute or relative path is configured, use it.
+ * Otherwise fall back to UPLOADS_DIR/<tableName>.
+ */
+export function getEffectiveFolderPath(tableName: string, customPath?: string | null): string {
+  if (customPath && customPath.trim()) {
+    const trimmed = customPath.trim();
+    return path.isAbsolute(trimmed)
+      ? trimmed
+      : path.resolve(process.cwd(), trimmed);
+  }
+  return path.resolve(UPLOADS_DIR, tableName);
+}
+
 /** Ensure uploads root + per-table subdirectory exist, return the dir path */
-export function ensureTableFolder(tableName: string): string {
-  const dir = path.resolve(UPLOADS_DIR, tableName);
-  assertUnderBase(UPLOADS_DIR, dir);
+export function ensureTableFolder(tableName: string, customPath?: string | null): string {
+  const dir = getEffectiveFolderPath(tableName, customPath);
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -53,10 +67,10 @@ export function parseFileBuffer(
 
 /** List files in a table folder sorted by mtime DESC (newest first) */
 export function listFolderFiles(
-  tableName: string
+  tableName: string,
+  customPath?: string | null
 ): { name: string; size: number; mtime: Date }[] {
-  const dir = path.resolve(UPLOADS_DIR, tableName);
-  assertUnderBase(UPLOADS_DIR, dir);
+  const dir = getEffectiveFolderPath(tableName, customPath);
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir)
     .map(name => {
@@ -96,6 +110,11 @@ export async function initFolderSync(): Promise<void> {
     ALTER TABLE table_sync_config
       ADD COLUMN IF NOT EXISTS notify_on_sync BOOLEAN NOT NULL DEFAULT false
   `);
+  // Add custom folder path column (safe to re-run)
+  await pool.query(`
+    ALTER TABLE table_sync_config
+      ADD COLUMN IF NOT EXISTS folder_path TEXT
+  `);
 }
 
 /**
@@ -123,6 +142,7 @@ export function startScheduler(
       const claimed = await pool.query<{
         table_name: string;
         sync_mode: string;
+        folder_path: string | null;
       }>(
         `UPDATE table_sync_config
          SET next_sync_at = NOW() + (cron_interval_minutes * INTERVAL '1 minute'),
@@ -131,12 +151,12 @@ export function startScheduler(
            AND cron_enabled       = true
            AND cron_interval_minutes > 0
            AND (next_sync_at IS NULL OR next_sync_at <= NOW())
-         RETURNING table_name, sync_mode`
+         RETURNING table_name, sync_mode, folder_path`
       );
 
       for (const row of claimed.rows) {
         const mode = (row.sync_mode as "replace" | "append") ?? "replace";
-        const result = await syncTableFromFolder(row.table_name, mode);
+        const result = await syncTableFromFolder(row.table_name, mode, row.folder_path);
         if (onSync) {
           try {
             await onSync(row.table_name, result);
@@ -163,17 +183,17 @@ const qi = (n: string) => `"${n.replace(/"/g, '""')}"`;
 /** Sync table data from the latest file in its folder */
 export async function syncTableFromFolder(
   tableName: string,
-  mode: "replace" | "append"
+  mode: "replace" | "append",
+  folderPath?: string | null
 ): Promise<{ ok: boolean; inserted: number; deleted?: number; file: string; error?: string }> {
-  const files = listFolderFiles(tableName);
+  const tableDir = getEffectiveFolderPath(tableName, folderPath);
+  const files = listFolderFiles(tableName, folderPath);
   if (files.length === 0) {
     return { ok: false, inserted: 0, file: "", error: "Tidak ada file di folder" };
   }
 
-  const latest    = files[0];
-  const tableDir  = path.resolve(UPLOADS_DIR, tableName);
-  const filePath  = path.resolve(tableDir, latest.name);
-  assertUnderBase(tableDir, filePath);
+  const latest   = files[0];
+  const filePath = path.resolve(tableDir, latest.name);
   const buf      = fs.readFileSync(filePath);
   const { headers, rows } = parseFileBuffer(buf, latest.name);
 

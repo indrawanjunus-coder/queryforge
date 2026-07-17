@@ -7,6 +7,7 @@ import { requireAuth, requireRole } from "../middleware/requireAuth";
 import { logActivity } from "../lib/activityLogger";
 import {
   UPLOADS_DIR, ensureTableFolder, listFolderFiles, syncTableFromFolder,
+  getEffectiveFolderPath,
 } from "../lib/folderSync";
 import { sendSyncNotification } from "../lib/emailService";
 
@@ -47,13 +48,18 @@ function handleErr(res: any, err: any): void {
   res.status(status).json({ error: err?.message ?? "Terjadi kesalahan" });
 }
 
-/* ── Multer — save to disk with pre-validated tableName ─────────────────── */
+/* ── Multer — save to disk using configured folder_path ─────────────────── */
 const storage = multer.diskStorage({
-  destination: (req, _file, cb) => {
+  destination: async (req, _file, cb) => {
     try {
       const tbl = str(req.params["tableName"] ?? "");
-      assertTableName(tbl);                      // validate before any FS op
-      const dir = safeResolve(UPLOADS_DIR, tbl); // boundary check
+      assertTableName(tbl);
+      // Read configured folder_path (may be null → default)
+      const cfgRow = await pool.query<{ folder_path: string | null }>(
+        `SELECT folder_path FROM table_sync_config WHERE table_name = $1`, [tbl]
+      );
+      const customPath = cfgRow.rows[0]?.folder_path ?? null;
+      const dir = getEffectiveFolderPath(tbl, customPath);
       fs.mkdirSync(dir, { recursive: true });
       cb(null, dir);
     } catch (err: any) {
@@ -124,6 +130,26 @@ router.post("/", requireAuth, adminOnly, async (req, res) => {
   }
 });
 
+// POST /folders/check-path — validate / preview a custom folder path
+router.post("/check-path", requireAuth, adminOnly, (req, res) => {
+  const raw: string = (req.body?.folderPath ?? "").trim();
+  if (!raw) { res.status(400).json({ error: "folderPath diperlukan" }); return; }
+  try {
+    const resolved = path.isAbsolute(raw) ? raw : path.resolve(process.cwd(), raw);
+    const exists   = fs.existsSync(resolved);
+    const isDir    = exists && fs.statSync(resolved).isDirectory();
+    let fileCount  = 0;
+    if (isDir) {
+      fileCount = fs.readdirSync(resolved).filter(f => {
+        try { return fs.statSync(path.join(resolved, f)).isFile(); } catch { return false; }
+      }).length;
+    }
+    res.json({ resolved, exists: isDir, fileCount });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // GET /folders/available-tables — tables that don't have a folder yet
 router.get("/available-tables", requireAuth, adminOnly, async (_req, res) => {
   try {
@@ -144,12 +170,15 @@ router.get("/available-tables", requireAuth, adminOnly, async (_req, res) => {
 });
 
 // GET /folders/:tableName/files — list files in a folder
-router.get("/:tableName/files", requireAuth, adminOnly, (req, res) => {
+router.get("/:tableName/files", requireAuth, adminOnly, async (req, res) => {
   const tbl = str(req.params.tableName);
   try {
     assertTableName(tbl);
-    // listFolderFiles uses safeResolve internally via UPLOADS_DIR/<tbl>
-    const files = listFolderFiles(tbl).map(f => ({
+    const cfgRow = await pool.query<{ folder_path: string | null }>(
+      `SELECT folder_path FROM table_sync_config WHERE table_name = $1`, [tbl]
+    );
+    const customPath = cfgRow.rows[0]?.folder_path ?? null;
+    const files = listFolderFiles(tbl, customPath).map(f => ({
       name: f.name, size: f.size, mtime: f.mtime.toISOString(),
     }));
     res.json(files);
@@ -177,14 +206,14 @@ router.post("/:tableName/upload", requireAuth, adminOnly,
       });
 
       // Auto-sync if enabled
-      const cfgRow = await pool.query<{ sync_mode: string; auto_sync_on_upload: boolean; enabled: boolean; notify_on_sync: boolean }>(
-        `SELECT sync_mode, auto_sync_on_upload, enabled, notify_on_sync FROM table_sync_config WHERE table_name=$1`,
+      const cfgRow = await pool.query<{ sync_mode: string; auto_sync_on_upload: boolean; enabled: boolean; notify_on_sync: boolean; folder_path: string | null }>(
+        `SELECT sync_mode, auto_sync_on_upload, enabled, notify_on_sync, folder_path FROM table_sync_config WHERE table_name=$1`,
         [tbl]
       );
       let autoSync: object | null = null;
       if (cfgRow.rows[0]?.enabled && cfgRow.rows[0]?.auto_sync_on_upload) {
         const mode = (cfgRow.rows[0].sync_mode as "replace" | "append") ?? "replace";
-        const syncResult = await syncTableFromFolder(tbl, mode);
+        const syncResult = await syncTableFromFolder(tbl, mode, cfgRow.rows[0].folder_path);
         autoSync = syncResult;
         if (syncResult.ok) {
           await logActivity({
@@ -219,9 +248,15 @@ router.delete("/:tableName/:filename", requireAuth, adminOnly, async (req, res) 
     if (!filename || filename.includes("/") || filename.includes("\\") || filename.includes("\0")) {
       res.status(400).json({ error: "Invalid filename" }); return;
     }
-    // safeResolve guarantees the target stays inside uploads/<tbl>/
-    const tableDir = safeResolve(UPLOADS_DIR, tbl);
-    const filePath = safeResolve(tableDir, filename);
+    const cfgRow = await pool.query<{ folder_path: string | null }>(
+      `SELECT folder_path FROM table_sync_config WHERE table_name = $1`, [tbl]
+    );
+    const tableDir = getEffectiveFolderPath(tbl, cfgRow.rows[0]?.folder_path ?? null);
+    const filePath = path.resolve(tableDir, filename);
+    // Ensure file stays inside tableDir
+    if (!filePath.startsWith(tableDir + path.sep) && filePath !== tableDir) {
+      res.status(400).json({ error: "Invalid filename" }); return;
+    }
 
     if (!fs.existsSync(filePath)) { res.status(404).json({ error: "File tidak ditemukan" }); return; }
     fs.unlinkSync(filePath);
@@ -256,7 +291,7 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
   } catch (err: any) {
     handleErr(res, err); return;
   }
-  const { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes, notify_on_sync } = req.body ?? {};
+  const { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes, notify_on_sync, folder_path } = req.body ?? {};
   // Whitelist sync_mode values
   if (sync_mode !== undefined && !["replace", "append"].includes(sync_mode)) {
     res.status(400).json({ error: "sync_mode harus 'replace' atau 'append'" }); return;
@@ -273,12 +308,24 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
     const nextSyncExpr = cronOn
       ? `NOW() + (${intervalMinutes} * INTERVAL '1 minute')`
       : "NULL";
+    // Sanitise folder_path: null/empty → NULL, otherwise ensure it's a non-empty string
+    const effectiveFolderPath: string | null =
+      folder_path && typeof folder_path === "string" && folder_path.trim()
+        ? folder_path.trim()
+        : null;
+
+    // If a custom path is provided, create it now so the save doesn't leave an unusable config
+    if (effectiveFolderPath) {
+      fs.mkdirSync(effectiveFolderPath, { recursive: true });
+    }
+
     await pool.query(
       `UPDATE table_sync_config
        SET enabled=$1, sync_mode=$2, auto_sync_on_upload=$3,
            cron_enabled=$4, cron_interval_minutes=$5,
            next_sync_at=${nextSyncExpr},
            notify_on_sync=$7,
+           folder_path=$8,
            updated_at=NOW()
        WHERE table_name=$6`,
       [
@@ -289,12 +336,13 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
         intervalMinutes,
         tbl,
         notify_on_sync !== undefined ? Boolean(notify_on_sync) : false,
+        effectiveFolderPath,
       ]
     );
     await logActivity({
       req, action: "UPDATE_FOLDER_CONFIG", category: "database",
       entityType: "table", entityName: tbl,
-      details: { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes, notify_on_sync },
+      details: { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes, notify_on_sync, folder_path: effectiveFolderPath },
     });
     res.json({ ok: true });
   } catch (err: any) {
@@ -307,15 +355,15 @@ router.post("/:tableName/sync", requireAuth, adminOnly, async (req, res) => {
   const tbl = str(req.params.tableName);
   try {
     assertTableName(tbl);
-    const cfgRow = await pool.query<{ sync_mode: string; notify_on_sync: boolean }>(
-      `SELECT sync_mode, notify_on_sync FROM table_sync_config WHERE table_name=$1`,
+    const cfgRow = await pool.query<{ sync_mode: string; notify_on_sync: boolean; folder_path: string | null }>(
+      `SELECT sync_mode, notify_on_sync, folder_path FROM table_sync_config WHERE table_name=$1`,
       [tbl]
     );
     if (!cfgRow.rows[0]) {
       res.status(404).json({ error: "Folder belum diaktifkan" }); return;
     }
     const mode   = (cfgRow.rows[0].sync_mode as "replace" | "append") ?? "replace";
-    const result = await syncTableFromFolder(tbl, mode);
+    const result = await syncTableFromFolder(tbl, mode, cfgRow.rows[0].folder_path);
 
     if (result.ok) {
       await logActivity({

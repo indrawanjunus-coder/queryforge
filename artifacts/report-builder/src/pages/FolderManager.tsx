@@ -3,6 +3,7 @@ import {
   FolderOpen, FolderPlus, Upload, Trash2, RefreshCcw, Loader2,
   ChevronDown, ChevronRight, FileSpreadsheet, FileText, Settings2,
   CheckCircle, AlertTriangle, Play, X, Clock, Database, CalendarClock,
+  FolderSearch, FolderCheck, FolderX,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -24,6 +25,7 @@ interface FolderConfig {
   created_at: string;
   fileCount: number;
   notify_on_sync: boolean;
+  folder_path: string | null;
 }
 
 interface FolderFile { name: string; size: number; mtime: string; }
@@ -143,7 +145,10 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
     cron_enabled:          folder.cron_enabled,
     cron_interval_minutes: folder.cron_interval_minutes,
     notify_on_sync:        folder.notify_on_sync,
+    folder_path:           folder.folder_path ?? '',
   });
+  const [pathCheck, setPathCheck] = useState<{ resolved: string; exists: boolean; fileCount: number } | null>(null);
+  const [checkingPath, setCheckingPath] = useState(false);
   const [savingCfg, setSavingCfg] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -212,9 +217,20 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
     try {
       await api('PUT', `/folders/${folder.table_name}/config`, cfg);
       toast.success('Konfigurasi disimpan');
-      setConfigOpen(false); onRefresh();
+      setConfigOpen(false); setPathCheck(null); onRefresh();
     } catch (e: any) { toast.error(e.message); }
     finally { setSavingCfg(false); }
+  };
+
+  const handleCheckPath = async () => {
+    const p = cfg.folder_path.trim();
+    if (!p) { setPathCheck(null); return; }
+    setCheckingPath(true);
+    try {
+      const r = await api('POST', '/folders/check-path', { folderPath: p });
+      setPathCheck(r);
+    } catch (e: any) { toast.error(e.message); setPathCheck(null); }
+    finally { setCheckingPath(false); }
   };
 
   const handleDeactivate = async () => {
@@ -266,6 +282,12 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
               <span className="flex items-center gap-1">
                 <FileText size={11} /> {folder.fileCount} file
               </span>
+              {folder.folder_path && (
+                <span className="flex items-center gap-1 font-mono text-amber-600" title={folder.folder_path}>
+                  <FolderSearch size={11} />
+                  {folder.folder_path.length > 40 ? '…' + folder.folder_path.slice(-38) : folder.folder_path}
+                </span>
+              )}
               {folder.last_synced_at && (
                 <span className="flex items-center gap-1">
                   <Clock size={11} />
@@ -362,6 +384,63 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
                 className={`w-10 h-5 rounded-full transition-colors relative shrink-0 ${cfg.notify_on_sync ? 'bg-sky-500' : 'bg-muted-foreground/30'}`}>
                 <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${cfg.notify_on_sync ? 'left-5' : 'left-0.5'}`} />
               </button>
+            </div>
+          </div>
+
+          {/* ── Lokasi Folder ── */}
+          <div className="border border-border rounded-lg overflow-hidden">
+            <div className="flex items-center gap-2 px-4 py-3 bg-card">
+              <FolderSearch size={16} className="text-amber-600 shrink-0" />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold">Lokasi Folder</p>
+                <p className="text-xs text-muted-foreground">
+                  Tentukan di mana file upload disimpan. Kosongkan untuk gunakan lokasi default.
+                </p>
+              </div>
+            </div>
+            <div className="px-4 py-3 border-t border-border bg-amber-50/20 space-y-2">
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={cfg.folder_path}
+                  onChange={e => { setCfg(p => ({ ...p, folder_path: e.target.value })); setPathCheck(null); }}
+                  placeholder={`default: uploads/${folder.table_name}`}
+                  className="flex-1 px-3 py-1.5 text-xs font-mono border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/40 min-w-0"
+                />
+                <button
+                  onClick={handleCheckPath}
+                  disabled={checkingPath || !cfg.folder_path.trim()}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-border rounded-lg hover:bg-muted transition-colors disabled:opacity-50 whitespace-nowrap"
+                >
+                  {checkingPath ? <Loader2 size={11} className="animate-spin" /> : <FolderSearch size={11} />}
+                  Cek
+                </button>
+              </div>
+              {/* path check result */}
+              {pathCheck && (
+                <div className={`flex items-start gap-2 text-xs px-3 py-2 rounded-lg border ${
+                  pathCheck.exists
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : 'bg-amber-50 border-amber-200 text-amber-700'
+                }`}>
+                  {pathCheck.exists
+                    ? <FolderCheck size={13} className="shrink-0 mt-0.5" />
+                    : <FolderX size={13} className="shrink-0 mt-0.5" />}
+                  <div>
+                    <span className="font-mono break-all">{pathCheck.resolved}</span>
+                    <span className="ml-2 font-semibold">
+                      {pathCheck.exists
+                        ? `— folder ada · ${pathCheck.fileCount} file`
+                        : '— folder belum ada, akan dibuat saat Simpan'}
+                    </span>
+                  </div>
+                </div>
+              )}
+              {!cfg.folder_path.trim() && (
+                <p className="text-[10px] text-muted-foreground font-mono">
+                  Lokasi aktif: <span className="text-foreground">uploads/{folder.table_name}</span>
+                </p>
+              )}
             </div>
           </div>
 
