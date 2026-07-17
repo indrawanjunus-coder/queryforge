@@ -8,7 +8,10 @@ import { useAuth } from '../context/AuthContext';
 import { SchemaERD } from '../components/SchemaERD';
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
-const SYSTEM_TABLES = ['users','roles','reports','report_runs','report_assignments'];
+const SYSTEM_TABLES = [
+  'users','roles','reports','report_runs','report_assignments',
+  'smtp_settings','activity_logs',
+];
 const PG_TYPES = ['text','integer','bigint','numeric','boolean','date','timestamp','jsonb'];
 
 // Shape returned by GET /api/db/tables/:name/columns
@@ -57,7 +60,8 @@ export default function DbAdmin() {
   };
   const refetchTables = () => { loadTables(); };
 
-  const [tab, setTab]             = useState<'list'|'erd'>('list');
+  const [showSystem, setShowSystem] = useState(false);
+  const [tab, setTab]               = useState<'list'|'erd'>('list');
   const [schema, setSchema]       = useState<Schema | null>(null);
   const [schemaLoading, setSchemaLoading] = useState(false);
 
@@ -220,8 +224,8 @@ export default function DbAdmin() {
         )}
       </div>
 
-      {/* ── Tabs ──────────────────────────────────────────────────────── */}
-      <div className="shrink-0 px-8 flex gap-1 border-b border-border mb-0">
+      {/* ── Tabs + system toggle ──────────────────────────────────────── */}
+      <div className="shrink-0 px-8 flex items-center gap-1 border-b border-border mb-0">
         {([
           { key: 'list', label: 'Daftar Tabel', icon: TableIcon },
           { key: 'erd',  label: 'Diagram Relasi', icon: GitBranch },
@@ -235,6 +239,19 @@ export default function DbAdmin() {
             <t.icon size={15} />{t.label}
           </button>
         ))}
+
+        {/* System table toggle — pushed to the right */}
+        <label className="ml-auto flex items-center gap-2 cursor-pointer select-none pb-px">
+          <div
+            onClick={() => setShowSystem(p => !p)}
+            className={`relative w-8 h-4 rounded-full transition-colors shrink-0 ${showSystem ? 'bg-amber-400' : 'bg-muted-foreground/30'}`}
+          >
+            <div className={`absolute top-0.5 w-3 h-3 rounded-full bg-white shadow transition-all ${showSystem ? 'left-4' : 'left-0.5'}`} />
+          </div>
+          <span className="text-xs text-muted-foreground whitespace-nowrap">
+            Tampilkan tabel sistem
+          </span>
+        </label>
       </div>
 
       {/* ══ ERD Tab ═══════════════════════════════════════════════════════ */}
@@ -246,7 +263,7 @@ export default function DbAdmin() {
               <p className="text-sm font-medium">Memuat diagram...</p>
             </div>
           ) : schema ? (
-            <SchemaERD schema={schema} />
+            <SchemaERD schema={schema} showSystem={showSystem} />
           ) : (
             <div className="flex items-center justify-center h-full">
               <button onClick={loadSchema}
@@ -261,7 +278,7 @@ export default function DbAdmin() {
       {/* ══ Table List Tab ════════════════════════════════════════════════ */}
       {tab === 'list' && (
         <div className="flex-1 overflow-y-auto px-8 py-4 space-y-3">
-          {tables?.map((tbl) => {
+          {tables?.filter(t => showSystem || !SYSTEM_TABLES.includes(t.tableName)).map((tbl) => {
             const name     = tbl.tableName;
             const isSystem = SYSTEM_TABLES.includes(name);
             const open     = !!expanded[name];

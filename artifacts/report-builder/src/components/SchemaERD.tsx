@@ -156,19 +156,38 @@ function ERDInner({ schema }: { schema: SchemaData }) {
 }
 
 /* ─── Public component ───────────────────────────────────────────────────── */
-interface Props { schema: SchemaData; }
+const SYSTEM_SET = new Set([
+  'users','roles','reports','report_runs','report_assignments',
+  'smtp_settings','activity_logs',
+]);
 
-export function SchemaERD({ schema }: Props) {
-  const tableCount   = schema.tables.length;
-  const relationCount = schema.relations.length;
+interface Props { schema: SchemaData; showSystem?: boolean; }
+
+export function SchemaERD({ schema, showSystem = false }: Props) {
+  // Filter tables and relations based on showSystem toggle
+  const filtered = useMemo<SchemaData>(() => {
+    if (showSystem) return schema;
+    const tables    = schema.tables.filter(t => !SYSTEM_SET.has(t.name));
+    const tableNames = new Set(tables.map(t => t.name));
+    const relations  = schema.relations.filter(
+      r => tableNames.has(r.from_table) && tableNames.has(r.to_table)
+    );
+    return { tables, relations };
+  }, [schema, showSystem]);
+
+  const tableCount    = filtered.tables.length;
+  const relationCount = filtered.relations.length;
+  const hiddenCount   = schema.tables.length - tableCount;
 
   return (
     <div className="flex flex-col h-full">
       {/* Legend bar */}
       <div className="flex items-center gap-4 px-4 py-2 bg-muted/30 border-b border-border text-xs text-muted-foreground shrink-0">
-        <div className="flex items-center gap-1.5">
-          <div className="w-3 h-3 rounded bg-amber-500" /> Tabel Sistem
-        </div>
+        {showSystem && (
+          <div className="flex items-center gap-1.5">
+            <div className="w-3 h-3 rounded bg-amber-500" /> Tabel Sistem
+          </div>
+        )}
         <div className="flex items-center gap-1.5">
           <div className="w-3 h-3 rounded bg-primary" /> Tabel Kustom
         </div>
@@ -176,6 +195,11 @@ export function SchemaERD({ schema }: Props) {
           <div className="w-5 h-px bg-emerald-500" style={{ borderTop: '2px solid #10b981' }} />
           <span>Foreign Key</span>
         </div>
+        {!showSystem && hiddenCount > 0 && (
+          <div className="flex items-center gap-1 text-amber-600/70">
+            <span className="font-medium">{hiddenCount} tabel sistem disembunyikan</span>
+          </div>
+        )}
         <div className="ml-auto flex items-center gap-3">
           <span className="font-semibold text-foreground">{tableCount} tabel</span>
           <span>·</span>
@@ -186,7 +210,7 @@ export function SchemaERD({ schema }: Props) {
       {/* React Flow canvas */}
       <div className="flex-1 relative">
         <ReactFlowProvider>
-          <ERDInner schema={schema} />
+          <ERDInner schema={filtered} />
         </ReactFlowProvider>
       </div>
     </div>
