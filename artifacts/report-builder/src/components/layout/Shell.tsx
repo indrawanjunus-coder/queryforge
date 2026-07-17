@@ -1,6 +1,9 @@
 import React from "react";
 import { Link, useLocation } from "wouter";
-import { LayoutDashboard, FileText, Plus, Database, LogOut, ChevronDown } from "lucide-react";
+import {
+  LayoutDashboard, FileText, Plus, Database, LogOut,
+  Users, ShieldCheck,
+} from "lucide-react";
 import { useAuth, canCreate, isAdmin } from "../../context/AuthContext";
 
 export function Shell({ children }: { children: React.ReactNode }) {
@@ -8,9 +11,15 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
 
   const navItems = [
-    { href: "/", label: "Dashboard", icon: LayoutDashboard },
-    { href: "/reports", label: "Semua Report", icon: FileText },
-    ...(user && isAdmin(user.role) ? [{ href: "/db-admin", label: "Kelola Database", icon: Database }] : []),
+    { href: "/",           label: "Dashboard",        icon: LayoutDashboard },
+    { href: "/reports",    label: "Semua Report",      icon: FileText },
+    ...(user && (isAdmin(user.role) || user.role === "Manager") ? [
+      { href: "/users",    label: "Manajemen User",    icon: Users },
+    ] : []),
+    ...(user && isAdmin(user.role) ? [
+      { href: "/roles",    label: "Master Role",       icon: ShieldCheck },
+      { href: "/db-admin", label: "Kelola Database",   icon: Database },
+    ] : []),
   ];
 
   const roleBadgeColor: Record<string, string> = {
@@ -33,14 +42,16 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </div>
 
         {/* Nav */}
-        <nav className="flex-1 py-6 flex flex-col gap-2 px-4">
+        <nav className="flex-1 py-6 flex flex-col gap-1 px-4">
           {navItems.map(item => {
             const isActive = location === item.href || (item.href !== "/" && location.startsWith(item.href));
             return (
               <Link key={item.href} href={item.href}
-                className={`flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${isActive
-                  ? "bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
-                  : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"}`}>
+                className={`flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${
+                  isActive
+                    ? "bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
+                    : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"
+                }`}>
                 <item.icon size={18} />
                 {item.label}
               </Link>
