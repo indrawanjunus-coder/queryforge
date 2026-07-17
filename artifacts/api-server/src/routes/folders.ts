@@ -130,6 +130,34 @@ router.post("/", requireAuth, adminOnly, async (req, res) => {
   }
 });
 
+// GET /folders/browse — list subdirectories at a given path (for folder picker UI)
+router.get("/browse", requireAuth, adminOnly, (req, res) => {
+  const raw: string = ((req.query["path"] as string) ?? "").trim();
+  // Default to filesystem root or home directory
+  const base = raw
+    ? (path.isAbsolute(raw) ? raw : path.resolve(process.cwd(), raw))
+    : "/";
+  try {
+    if (!fs.existsSync(base) || !fs.statSync(base).isDirectory()) {
+      res.status(400).json({ error: "Bukan folder yang valid" }); return;
+    }
+    const entries = fs.readdirSync(base, { withFileTypes: true });
+    const dirs = entries
+      .filter(e => {
+        try { return e.isDirectory() && !e.name.startsWith("."); } catch { return false; }
+      })
+      .map(e => ({ name: e.name, path: path.join(base, e.name) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const fileCount = entries.filter(e => {
+      try { return e.isFile(); } catch { return false; }
+    }).length;
+    const parent = path.dirname(base);
+    res.json({ current: base, parent: parent !== base ? parent : null, dirs, fileCount });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // POST /folders/check-path — validate / preview a custom folder path
 router.post("/check-path", requireAuth, adminOnly, (req, res) => {
   const raw: string = (req.body?.folderPath ?? "").trim();

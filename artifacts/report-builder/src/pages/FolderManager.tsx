@@ -73,6 +73,138 @@ function fileIcon(name: string) {
   return FileText;
 }
 
+/* ── FolderBrowserModal ──────────────────────────────────────────────────── */
+interface BrowseEntry { name: string; path: string; }
+interface BrowseResult { current: string; parent: string | null; dirs: BrowseEntry[]; fileCount: number; }
+
+function FolderBrowserModal({ initial, onSelect, onClose }: {
+  initial: string;
+  onSelect: (p: string) => void;
+  onClose: () => void;
+}) {
+  const [result, setResult] = useState<BrowseResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError]   = useState<string | null>(null);
+
+  const browse = useCallback(async (p: string) => {
+    setLoading(true); setError(null);
+    try {
+      const d = await api('GET', `/folders/browse?path=${encodeURIComponent(p)}`);
+      setResult(d);
+    } catch (e: any) { setError(e.message); }
+    finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => { browse(initial || '/'); }, [browse, initial]);
+
+  // Breadcrumbs from path
+  const crumbs = result ? (() => {
+    const parts = result.current.split('/').filter(Boolean);
+    return [
+      { label: '/', path: '/' },
+      ...parts.map((p, i) => ({ label: p, path: '/' + parts.slice(0, i + 1).join('/') })),
+    ];
+  })() : [];
+
+  return (
+    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4"
+      onClick={e => e.target === e.currentTarget && onClose()}>
+      <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-lg flex flex-col" style={{ maxHeight: '80vh' }}>
+        {/* Header */}
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-border shrink-0">
+          <h2 className="font-bold text-sm flex items-center gap-2">
+            <FolderSearch size={16} className="text-primary" /> Pilih Folder
+          </h2>
+          <button onClick={onClose} className="text-muted-foreground hover:text-foreground"><X size={16} /></button>
+        </div>
+
+        {/* Breadcrumbs */}
+        <div className="px-5 py-2 border-b border-border bg-muted/30 shrink-0 overflow-x-auto">
+          <div className="flex items-center gap-0.5 text-xs whitespace-nowrap min-w-0">
+            {crumbs.map((c, i) => (
+              <React.Fragment key={c.path}>
+                {i > 0 && <ChevronRight size={11} className="text-muted-foreground shrink-0" />}
+                <button
+                  onClick={() => browse(c.path)}
+                  className={`px-1 py-0.5 rounded hover:bg-muted font-mono transition-colors ${
+                    i === crumbs.length - 1 ? 'text-foreground font-semibold' : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {c.label}
+                </button>
+              </React.Fragment>
+            ))}
+          </div>
+        </div>
+
+        {/* Directory list */}
+        <div className="overflow-y-auto flex-1 py-1">
+          {loading && (
+            <div className="flex justify-center py-8">
+              <Loader2 size={20} className="animate-spin text-muted-foreground" />
+            </div>
+          )}
+          {error && !loading && (
+            <div className="px-5 py-4 text-xs text-destructive">{error}</div>
+          )}
+          {!loading && !error && result && (
+            <>
+              {result.parent !== null && (
+                <button
+                  onClick={() => browse(result.parent!)}
+                  className="w-full flex items-center gap-2.5 px-5 py-2 text-xs text-muted-foreground hover:bg-muted transition-colors text-left"
+                >
+                  <FolderOpen size={14} className="shrink-0 text-amber-400" />
+                  <span className="font-mono">..</span>
+                  <span className="ml-auto text-[10px]">naik satu level</span>
+                </button>
+              )}
+              {result.dirs.length === 0 && (
+                <p className="px-5 py-4 text-xs text-muted-foreground italic">Tidak ada subfolder</p>
+              )}
+              {result.dirs.map(d => (
+                <button
+                  key={d.path}
+                  onClick={() => browse(d.path)}
+                  className="w-full flex items-center gap-2.5 px-5 py-2 text-xs hover:bg-muted transition-colors text-left"
+                >
+                  <FolderOpen size={14} className="shrink-0 text-amber-400" />
+                  <span className="font-mono flex-1 min-w-0 truncate">{d.name}</span>
+                  <ChevronRight size={12} className="text-muted-foreground shrink-0" />
+                </button>
+              ))}
+            </>
+          )}
+        </div>
+
+        {/* Footer: current selection + action */}
+        {result && (
+          <div className="border-t border-border px-5 py-3 shrink-0 space-y-2">
+            <p className="text-[10px] text-muted-foreground font-mono truncate">
+              Pilihan: <span className="text-foreground">{result.current}</span>
+              {' '}
+              <span className="text-muted-foreground">
+                ({result.dirs.length} folder, {result.fileCount} file)
+              </span>
+            </p>
+            <div className="flex gap-2 justify-end">
+              <button onClick={onClose} className="px-3 py-1.5 text-xs border border-border rounded-lg hover:bg-muted">
+                Batal
+              </button>
+              <button
+                onClick={() => { onSelect(result.current); onClose(); }}
+                className="px-3 py-1.5 text-xs font-semibold bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 flex items-center gap-1.5"
+              >
+                <FolderCheck size={12} /> Pilih Folder Ini
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /* ── EnableFolderModal ───────────────────────────────────────────────────── */
 function EnableFolderModal({ onClose, onSuccess }: { onClose: () => void; onSuccess: () => void }) {
   const [tables, setTables] = useState<string[]>([]);
@@ -162,6 +294,7 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
   });
   const [pathCheck, setPathCheck] = useState<{ resolved: string; exists: boolean; fileCount: number } | null>(null);
   const [checkingPath, setCheckingPath] = useState(false);
+  const [browsingFolder, setBrowsingFolder] = useState(false);
   const [fileHeaders, setFileHeaders] = useState<string[] | null>(null);
   const [loadingHeaders, setLoadingHeaders] = useState(false);
   const [tableCols, setTableCols] = useState<string[]>([]);
@@ -518,6 +651,13 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
                   className="flex-1 px-3 py-1.5 text-xs font-mono border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/40 min-w-0"
                 />
                 <button
+                  onClick={() => setBrowsingFolder(true)}
+                  title="Browse folder di server"
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-border rounded-lg hover:bg-muted transition-colors whitespace-nowrap"
+                >
+                  <FolderOpen size={11} /> Browse
+                </button>
+                <button
                   onClick={handleCheckPath}
                   disabled={checkingPath || !cfg.folder_path.trim()}
                   className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-border rounded-lg hover:bg-muted transition-colors disabled:opacity-50 whitespace-nowrap"
@@ -526,6 +666,13 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
                   Cek
                 </button>
               </div>
+              {browsingFolder && (
+                <FolderBrowserModal
+                  initial={cfg.folder_path.trim() || '/'}
+                  onSelect={p => { setCfg(prev => ({ ...prev, folder_path: p })); setPathCheck(null); }}
+                  onClose={() => setBrowsingFolder(false)}
+                />
+              )}
               {/* path check result */}
               {pathCheck && (
                 <div className={`flex items-start gap-2 text-xs px-3 py-2 rounded-lg border ${
