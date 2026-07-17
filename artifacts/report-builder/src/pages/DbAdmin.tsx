@@ -1,21 +1,23 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useListDbTables } from '@workspace/api-client-react';
-import { useQueryClient } from '@tanstack/react-query';
 import {
   Database, Plus, Trash2, ChevronDown, ChevronRight, Upload,
-  Loader2, AlertTriangle, Check, X, Table as TableIcon, Columns
+  Loader2, AlertTriangle, X, Table as TableIcon, GitBranch, RefreshCcw,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '../context/AuthContext';
+import { SchemaERD } from '../components/SchemaERD';
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
 const SYSTEM_TABLES = ['users','roles','reports','report_runs','report_assignments'];
 const PG_TYPES = ['text','integer','bigint','numeric','boolean','date','timestamp','jsonb'];
-const MONTHS = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
 
-interface Column { column_name: string; data_type: string; is_nullable: string; }
+interface Column  { column_name: string; data_type: string; is_nullable: string; }
+interface SchemaCol { name: string; type: string; nullable: boolean; isPk: boolean; }
+interface SchemaTable { name: string; columns: SchemaCol[]; }
+interface Relation { from_table: string; from_column: string; to_table: string; to_column: string; }
+interface Schema   { tables: SchemaTable[]; relations: Relation[]; }
 
-/* ─── helpers ────────────────────────────────────────────────────────────── */
 async function apiPost(path: string, body: any) {
   const r = await fetch(`${BASE}/api/db-admin${path}`, {
     method: 'POST', credentials: 'include',
@@ -31,46 +33,75 @@ async function apiDelete(path: string) {
   return r.json();
 }
 
+/* ─── type badge colours ─────────────────────────────────────────────────── */
+const typeColor: Record<string, string> = {
+  text: 'bg-blue-100 text-blue-700', 'character varying': 'bg-blue-100 text-blue-700',
+  integer: 'bg-purple-100 text-purple-700', bigint: 'bg-purple-100 text-purple-700',
+  numeric: 'bg-orange-100 text-orange-700', boolean: 'bg-green-100 text-green-700',
+  date: 'bg-red-100 text-red-700', timestamp: 'bg-red-100 text-red-700',
+  'timestamp without time zone': 'bg-red-100 text-red-700',
+  jsonb: 'bg-gray-100 text-gray-700',
+};
+function tc(t: string) { return typeColor[t] ?? 'bg-gray-100 text-gray-700'; }
+
+/* ════════════════════════════════════════════════════════════════════════════ */
 export default function DbAdmin() {
   const { user } = useAuth();
   const { data: tables, refetch: refetchTables } = useListDbTables();
-  const queryClient = useQueryClient();
 
-  const [expanded, setExpanded]       = useState<Record<string, boolean>>({});
-  const [tableColumns, setTableCols]  = useState<Record<string, Column[]>>({});
+  const [tab, setTab]             = useState<'list'|'erd'>('list');
+  const [schema, setSchema]       = useState<Schema | null>(null);
+  const [schemaLoading, setSchemaLoading] = useState(false);
+
+  const [expanded, setExpanded]     = useState<Record<string, boolean>>({});
+  const [tableColumns, setTableCols] = useState<Record<string, Column[]>>({});
   const [loadingCols, setLoadingCols] = useState<Record<string, boolean>>({});
 
   // Create Table
-  const [showCreate, setShowCreate]   = useState(false);
+  const [showCreate, setShowCreate]     = useState(false);
   const [newTableName, setNewTableName] = useState('');
-  const [newCols, setNewCols]         = useState([{ name: '', type: 'text', nullable: true }]);
-  const [creating, setCreating]       = useState(false);
+  const [newCols, setNewCols]           = useState([{ name: '', type: 'text', nullable: true }]);
+  const [creating, setCreating]         = useState(false);
 
   // Add Column
-  const [addColTable, setAddColTable] = useState<string|null>(null);
-  const [addColName, setAddColName]   = useState('');
-  const [addColType, setAddColType]   = useState('text');
+  const [addColTable, setAddColTable]     = useState<string|null>(null);
+  const [addColName, setAddColName]       = useState('');
+  const [addColType, setAddColType]       = useState('text');
   const [addColNullable, setAddColNullable] = useState(true);
-  const [addingCol, setAddingCol]     = useState(false);
+  const [addingCol, setAddingCol]         = useState(false);
 
-  // CSV Import
+  // CSV
   const [importTable, setImportTable] = useState<string|null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [importing, setImporting]     = useState(false);
 
-  if (user?.role !== 'Admin') {
-    return (
-      <div className="flex h-full items-center justify-center">
-        <div className="text-center">
-          <AlertTriangle size={48} className="text-destructive mx-auto mb-4" />
-          <h2 className="text-xl font-bold">Akses Ditolak</h2>
-          <p className="text-muted-foreground mt-2">Halaman ini hanya untuk Admin.</p>
-        </div>
-      </div>
-    );
-  }
+  /* ── load schema for ERD ─────────────────────────────────────────────── */
+  const loadSchema = async () => {
+    setSchemaLoading(true);
+    try {
+      const r = await fetch(`${BASE}/api/db-admin/schema`, { credentials: 'include' });
+      if (!r.ok) throw new Error('Failed to load schema');
+      setSchema(await r.json());
+    } catch (e: any) {
+      toast.error(e.message);
+    } finally {
+      setSchemaLoading(false);
+    }
+  };
 
-  /* ── toggle expand + load columns ────────────────────────────────────── */
+  useEffect(() => { if (tab === 'erd' && !schema) loadSchema(); }, [tab]);
+
+  if (user?.role !== 'Admin') return (
+    <div className="flex h-full items-center justify-center">
+      <div className="text-center">
+        <AlertTriangle size={48} className="text-destructive mx-auto mb-4" />
+        <h2 className="text-xl font-bold">Akses Ditolak</h2>
+        <p className="text-muted-foreground mt-2">Halaman ini hanya untuk Admin.</p>
+      </div>
+    </div>
+  );
+
+  /* ── toggle table expand + load columns ──────────────────────────────── */
   const toggleTable = async (tbl: string) => {
     const next = !expanded[tbl];
     setExpanded(p => ({ ...p, [tbl]: next }));
@@ -78,15 +109,13 @@ export default function DbAdmin() {
       setLoadingCols(p => ({ ...p, [tbl]: true }));
       try {
         const r = await fetch(`${BASE}/api/db/tables/${tbl}/columns`, { credentials: 'include' });
-        const cols = await r.json();
-        setTableCols(p => ({ ...p, [tbl]: cols }));
-      } finally {
-        setLoadingCols(p => ({ ...p, [tbl]: false }));
-      }
+        const data = await r.json();
+        setTableCols(p => ({ ...p, [tbl]: data }));
+      } finally { setLoadingCols(p => ({ ...p, [tbl]: false })); }
     }
   };
 
-  /* ── create table ─────────────────────────────────────────────────────── */
+  /* ── create table ────────────────────────────────────────────────────── */
   const handleCreateTable = async () => {
     if (!newTableName.trim()) return;
     setCreating(true);
@@ -94,56 +123,55 @@ export default function DbAdmin() {
       await apiPost('/tables', { tableName: newTableName.trim(), columns: newCols.filter(c => c.name.trim()) });
       toast.success(`Tabel "${newTableName}" berhasil dibuat`);
       setShowCreate(false); setNewTableName(''); setNewCols([{ name: '', type: 'text', nullable: true }]);
-      refetchTables();
+      refetchTables(); setSchema(null);
     } catch (e: any) { toast.error(e.message); }
     finally { setCreating(false); }
   };
 
-  /* ── delete table ─────────────────────────────────────────────────────── */
+  /* ── drop table ──────────────────────────────────────────────────────── */
   const handleDropTable = async (tbl: string) => {
     if (!confirm(`Hapus tabel "${tbl}"? Semua data akan hilang permanen.`)) return;
     try {
       await apiDelete(`/tables/${tbl}`);
       toast.success(`Tabel "${tbl}" dihapus`);
-      refetchTables();
+      refetchTables(); setSchema(null);
     } catch (e: any) { toast.error(e.message); }
   };
 
-  /* ── add column ───────────────────────────────────────────────────────── */
+  /* ── add column ──────────────────────────────────────────────────────── */
   const handleAddColumn = async () => {
     if (!addColTable || !addColName.trim()) return;
     setAddingCol(true);
     try {
       await apiPost(`/tables/${addColTable}/columns`, { name: addColName.trim(), type: addColType, nullable: addColNullable });
       toast.success(`Kolom "${addColName}" ditambahkan`);
-      setAddColTable(null); setAddColName(''); setAddColType('text');
       const r = await fetch(`${BASE}/api/db/tables/${addColTable}/columns`, { credentials: 'include' });
-      setTableCols(p => ({ ...p, [addColTable!]: [] }));
-      setTableCols(p => ({ ...p, [addColTable!]: [] }));
-      const cols = await r.json();
-      setTableCols(p => ({ ...p, [addColTable!]: cols }));
+      const data2 = await r.json();
+      setTableCols(p => ({ ...p, [addColTable!]: data2 }));
+      setAddColTable(null); setAddColName(''); setAddColType('text');
+      setSchema(null);
     } catch (e: any) { toast.error(e.message); }
     finally { setAddingCol(false); }
   };
 
-  /* ── drop column ──────────────────────────────────────────────────────── */
+  /* ── drop column ─────────────────────────────────────────────────────── */
   const handleDropColumn = async (tbl: string, col: string) => {
     if (!confirm(`Hapus kolom "${col}" dari tabel "${tbl}"?`)) return;
     try {
       await apiDelete(`/tables/${tbl}/columns/${col}`);
       toast.success(`Kolom "${col}" dihapus`);
       setTableCols(p => ({ ...p, [tbl]: p[tbl].filter(c => c.column_name !== col) }));
+      setSchema(null);
     } catch (e: any) { toast.error(e.message); }
   };
 
-  /* ── import CSV ────────────────────────────────────────────────────────── */
+  /* ── import CSV ──────────────────────────────────────────────────────── */
   const handleImportCSV = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !importTable) return;
     setImporting(true);
     try {
-      const fd = new FormData();
-      fd.append('file', file);
+      const fd = new FormData(); fd.append('file', file);
       const r = await fetch(`${BASE}/api/db-admin/tables/${importTable}/import-csv`, {
         method: 'POST', credentials: 'include', body: fd,
       });
@@ -156,33 +184,170 @@ export default function DbAdmin() {
     finally { setImporting(false); }
   };
 
-  const typeColor: Record<string, string> = {
-    text:'bg-blue-100 text-blue-700', integer:'bg-purple-100 text-purple-700',
-    bigint:'bg-purple-100 text-purple-700', numeric:'bg-orange-100 text-orange-700',
-    boolean:'bg-green-100 text-green-700', date:'bg-red-100 text-red-700',
-    timestamp:'bg-red-100 text-red-700', 'timestamp without time zone':'bg-red-100 text-red-700',
-    jsonb:'bg-gray-100 text-gray-700', integer_serial:'bg-purple-100 text-purple-700',
-  };
-
+  /* ════════════════════════════════════════════════════════════════════════ */
   return (
-    <div className="p-8 max-w-5xl mx-auto w-full overflow-y-auto h-full">
-      {/* Header */}
-      <div className="flex items-center justify-between mb-8">
+    <div className="flex flex-col h-full overflow-hidden">
+      {/* ── Page header ───────────────────────────────────────────────── */}
+      <div className="shrink-0 px-8 pt-8 pb-4 flex items-center justify-between">
         <div>
           <h1 className="text-3xl font-bold text-foreground tracking-tight flex items-center gap-3">
             <Database className="text-primary" />Kelola Database
           </h1>
-          <p className="text-muted-foreground mt-1 text-sm">Buat, hapus tabel & kolom, dan import data dari CSV</p>
+          <p className="text-muted-foreground mt-1 text-sm">
+            Buat / hapus tabel & kolom, import CSV, dan lihat diagram relasi antar tabel
+          </p>
         </div>
-        <button onClick={() => setShowCreate(true)}
-          className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2.5 rounded-lg font-semibold text-sm shadow hover:bg-primary/90 transition-all">
-          <Plus size={16} /> Buat Tabel Baru
-        </button>
+        {tab === 'list' && (
+          <button onClick={() => setShowCreate(true)}
+            className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2.5 rounded-lg font-semibold text-sm shadow hover:bg-primary/90 transition-all">
+            <Plus size={16} /> Buat Tabel
+          </button>
+        )}
+        {tab === 'erd' && (
+          <button onClick={() => { setSchema(null); loadSchema(); }}
+            className="flex items-center gap-2 border border-border px-4 py-2 rounded-lg text-sm font-medium hover:bg-muted transition-colors">
+            <RefreshCcw size={14} /> Refresh
+          </button>
+        )}
       </div>
 
-      {/* Create Table Modal */}
+      {/* ── Tabs ──────────────────────────────────────────────────────── */}
+      <div className="shrink-0 px-8 flex gap-1 border-b border-border mb-0">
+        {([
+          { key: 'list', label: 'Daftar Tabel', icon: TableIcon },
+          { key: 'erd',  label: 'Diagram Relasi', icon: GitBranch },
+        ] as const).map(t => (
+          <button key={t.key} onClick={() => setTab(t.key)}
+            className={`flex items-center gap-2 px-4 py-2.5 text-sm font-semibold border-b-2 transition-all -mb-px ${
+              tab === t.key
+                ? 'border-primary text-primary'
+                : 'border-transparent text-muted-foreground hover:text-foreground'
+            }`}>
+            <t.icon size={15} />{t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* ══ ERD Tab ═══════════════════════════════════════════════════════ */}
+      {tab === 'erd' && (
+        <div className="flex-1 overflow-hidden">
+          {schemaLoading ? (
+            <div className="flex flex-col items-center justify-center h-full gap-3 text-muted-foreground">
+              <Loader2 className="animate-spin text-primary w-8 h-8" />
+              <p className="text-sm font-medium">Memuat diagram...</p>
+            </div>
+          ) : schema ? (
+            <SchemaERD schema={schema} />
+          ) : (
+            <div className="flex items-center justify-center h-full">
+              <button onClick={loadSchema}
+                className="flex items-center gap-2 bg-primary text-primary-foreground px-5 py-2.5 rounded-lg font-semibold shadow hover:bg-primary/90 transition-all">
+                <GitBranch size={16} /> Muat Diagram
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ══ Table List Tab ════════════════════════════════════════════════ */}
+      {tab === 'list' && (
+        <div className="flex-1 overflow-y-auto px-8 py-4 space-y-3">
+          {tables?.map((tbl: any) => {
+            const name     = tbl.table_name || tbl;
+            const isSystem = SYSTEM_TABLES.includes(name);
+            const open     = !!expanded[name];
+            const cols: Column[] = tableColumns[name] || [];
+
+            return (
+              <div key={name} className="bg-card border border-border rounded-xl overflow-hidden shadow-sm">
+                {/* Table header */}
+                <div className="flex items-center gap-3 px-5 py-4 cursor-pointer hover:bg-muted/30 transition-colors"
+                  onClick={() => toggleTable(name)}>
+                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${isSystem ? 'bg-amber-100 text-amber-700' : 'bg-primary/10 text-primary'}`}>
+                    <TableIcon size={16} />
+                  </div>
+                  <div className="flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold font-mono text-sm text-foreground">{name}</span>
+                      {isSystem && <span className="text-xs bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded font-medium">System</span>}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!isSystem && (
+                      <>
+                        <button onClick={e => { e.stopPropagation(); setImportTable(name); setTimeout(() => fileRef.current?.click(), 50); }}
+                          className="flex items-center gap-1 text-xs px-2.5 py-1.5 border border-border rounded-lg hover:bg-muted transition-colors">
+                          <Upload size={12} /> Import CSV
+                        </button>
+                        <button onClick={e => { e.stopPropagation(); setAddColTable(name); }}
+                          className="flex items-center gap-1 text-xs px-2.5 py-1.5 border border-border rounded-lg hover:bg-muted transition-colors">
+                          <Plus size={12} /> Kolom
+                        </button>
+                        <button onClick={e => { e.stopPropagation(); handleDropTable(name); }}
+                          className="flex items-center gap-1 text-xs px-2.5 py-1.5 border border-destructive/30 text-destructive rounded-lg hover:bg-destructive/10 transition-colors">
+                          <Trash2 size={12} /> Hapus
+                        </button>
+                      </>
+                    )}
+                    {open ? <ChevronDown size={16} className="text-muted-foreground" /> : <ChevronRight size={16} className="text-muted-foreground" />}
+                  </div>
+                </div>
+
+                {/* Columns */}
+                {open && (
+                  <div className="border-t border-border bg-muted/20">
+                    {loadingCols[name] ? (
+                      <div className="flex justify-center py-6"><Loader2 className="animate-spin text-primary" /></div>
+                    ) : cols.length === 0 ? (
+                      <div className="text-center py-6 text-muted-foreground text-sm">Tidak ada kolom</div>
+                    ) : (
+                      <table className="w-full text-sm">
+                        <thead>
+                          <tr className="border-b border-border">
+                            <th className="text-left px-5 py-2.5 text-xs font-semibold text-muted-foreground uppercase tracking-wide">Kolom</th>
+                            <th className="text-left px-5 py-2.5 text-xs font-semibold text-muted-foreground uppercase tracking-wide">Tipe</th>
+                            <th className="text-left px-5 py-2.5 text-xs font-semibold text-muted-foreground uppercase tracking-wide">Nullable</th>
+                            {!isSystem && <th className="px-5 py-2.5" />}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border">
+                          {cols.map(col => (
+                            <tr key={col.column_name} className="hover:bg-muted/30 transition-colors">
+                              <td className="px-5 py-2.5 font-mono font-semibold text-foreground">{col.column_name}</td>
+                              <td className="px-5 py-2.5">
+                                <span className={`text-xs px-2 py-0.5 rounded font-medium ${tc(col.data_type)}`}>
+                                  {col.data_type}
+                                </span>
+                              </td>
+                              <td className="px-5 py-2.5 text-muted-foreground text-xs">{col.is_nullable === 'YES' ? 'Ya' : 'Tidak'}</td>
+                              {!isSystem && (
+                                <td className="px-5 py-2.5 text-right">
+                                  <button onClick={() => handleDropColumn(name, col.column_name)}
+                                    className="text-destructive/60 hover:text-destructive p-1 rounded hover:bg-destructive/10 transition-colors">
+                                    <Trash2 size={13} />
+                                  </button>
+                                </td>
+                              )}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* ─── hidden CSV input ─────────────────────────────────────────── */}
+      <input ref={fileRef} type="file" accept=".csv" className="hidden" onChange={handleImportCSV} />
+
+      {/* ─── Create Table Modal ───────────────────────────────────────── */}
       {showCreate && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={e => e.target === e.currentTarget && setShowCreate(false)}>
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4"
+          onClick={e => e.target === e.currentTarget && setShowCreate(false)}>
           <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between p-6 border-b border-border sticky top-0 bg-card">
               <h2 className="font-bold text-lg">Buat Tabel Baru</h2>
@@ -200,30 +365,35 @@ export default function DbAdmin() {
                 <div className="flex items-center justify-between mb-2">
                   <label className="text-sm font-semibold">Kolom</label>
                   <button onClick={() => setNewCols(p => [...p, { name: '', type: 'text', nullable: true }])}
-                    className="text-xs text-primary hover:underline flex items-center gap-1"><Plus size={12} /> Tambah Kolom</button>
+                    className="text-xs text-primary hover:underline flex items-center gap-1"><Plus size={12} />Tambah</button>
                 </div>
                 <div className="space-y-2">
                   {newCols.map((col, i) => (
                     <div key={i} className="flex gap-2 items-center">
-                      <input value={col.name} onChange={e => setNewCols(p => p.map((c, j) => j === i ? { ...c, name: e.target.value } : c))}
+                      <input value={col.name}
+                        onChange={e => setNewCols(p => p.map((c, j) => j === i ? { ...c, name: e.target.value } : c))}
                         placeholder="nama_kolom"
                         className="flex-1 px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/40" />
-                      <select value={col.type} onChange={e => setNewCols(p => p.map((c, j) => j === i ? { ...c, type: e.target.value } : c))}
-                        className="px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/40">
+                      <select value={col.type}
+                        onChange={e => setNewCols(p => p.map((c, j) => j === i ? { ...c, type: e.target.value } : c))}
+                        className="px-3 py-2 border border-border rounded-lg text-sm focus:outline-none">
                         {PG_TYPES.map(t => <option key={t}>{t}</option>)}
                       </select>
                       <label className="flex items-center gap-1 text-xs text-muted-foreground whitespace-nowrap">
-                        <input type="checkbox" checked={col.nullable} onChange={e => setNewCols(p => p.map((c, j) => j === i ? { ...c, nullable: e.target.checked } : c))} />
+                        <input type="checkbox" checked={col.nullable}
+                          onChange={e => setNewCols(p => p.map((c, j) => j === i ? { ...c, nullable: e.target.checked } : c))} />
                         Null?
                       </label>
-                      <button onClick={() => setNewCols(p => p.filter((_, j) => j !== i))} className="text-destructive hover:bg-destructive/10 p-1 rounded"><X size={14} /></button>
+                      <button onClick={() => setNewCols(p => p.filter((_, j) => j !== i))}
+                        className="text-destructive hover:bg-destructive/10 p-1 rounded"><X size={14} /></button>
                     </div>
                   ))}
                 </div>
               </div>
             </div>
             <div className="flex justify-end gap-2 p-6 border-t border-border">
-              <button onClick={() => setShowCreate(false)} className="px-4 py-2 text-sm border border-border rounded-lg hover:bg-muted">Batal</button>
+              <button onClick={() => setShowCreate(false)}
+                className="px-4 py-2 text-sm border border-border rounded-lg hover:bg-muted">Batal</button>
               <button onClick={handleCreateTable} disabled={creating || !newTableName.trim()}
                 className="px-4 py-2 text-sm font-semibold bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 disabled:opacity-60 flex items-center gap-2">
                 {creating ? <><Loader2 size={14} className="animate-spin" />Membuat...</> : 'Buat Tabel'}
@@ -233,12 +403,15 @@ export default function DbAdmin() {
         </div>
       )}
 
-      {/* Add Column Modal */}
+      {/* ─── Add Column Modal ─────────────────────────────────────────── */}
       {addColTable && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={e => e.target === e.currentTarget && setAddColTable(null)}>
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4"
+          onClick={e => e.target === e.currentTarget && setAddColTable(null)}>
           <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-md">
             <div className="flex items-center justify-between p-6 border-b border-border">
-              <h2 className="font-bold text-lg">Tambah Kolom ke <span className="text-primary font-mono">{addColTable}</span></h2>
+              <h2 className="font-bold text-lg">
+                Tambah Kolom ke <span className="text-primary font-mono">{addColTable}</span>
+              </h2>
               <button onClick={() => setAddColTable(null)}><X size={18} /></button>
             </div>
             <div className="p-6 space-y-4">
@@ -255,12 +428,14 @@ export default function DbAdmin() {
                 </select>
               </div>
               <label className="flex items-center gap-2 text-sm cursor-pointer">
-                <input type="checkbox" checked={addColNullable} onChange={e => setAddColNullable(e.target.checked)} className="w-4 h-4" />
+                <input type="checkbox" checked={addColNullable}
+                  onChange={e => setAddColNullable(e.target.checked)} className="w-4 h-4" />
                 Boleh kosong (nullable)
               </label>
             </div>
             <div className="flex justify-end gap-2 p-6 border-t border-border">
-              <button onClick={() => setAddColTable(null)} className="px-4 py-2 text-sm border border-border rounded-lg hover:bg-muted">Batal</button>
+              <button onClick={() => setAddColTable(null)}
+                className="px-4 py-2 text-sm border border-border rounded-lg hover:bg-muted">Batal</button>
               <button onClick={handleAddColumn} disabled={addingCol || !addColName.trim()}
                 className="px-4 py-2 text-sm font-semibold bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 disabled:opacity-60 flex items-center gap-2">
                 {addingCol ? <><Loader2 size={14} className="animate-spin" />Menambah...</> : 'Tambah Kolom'}
@@ -269,97 +444,6 @@ export default function DbAdmin() {
           </div>
         </div>
       )}
-
-      {/* CSV import file input (hidden) */}
-      <input ref={fileRef} type="file" accept=".csv" className="hidden" onChange={handleImportCSV} />
-
-      {/* Tables list */}
-      <div className="space-y-3">
-        {tables?.map((tbl: any) => {
-          const name = tbl.table_name || tbl;
-          const isSystem = SYSTEM_TABLES.includes(name);
-          const open = !!expanded[name];
-          const cols: Column[] = tableColumns[name] || [];
-          return (
-            <div key={name} className="bg-card border border-border rounded-xl overflow-hidden shadow-sm">
-              {/* Table header row */}
-              <div className="flex items-center gap-3 px-5 py-4 cursor-pointer hover:bg-muted/30 transition-colors" onClick={() => toggleTable(name)}>
-                <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${isSystem ? 'bg-amber-100 text-amber-700' : 'bg-primary/10 text-primary'}`}>
-                  <TableIcon size={16} />
-                </div>
-                <div className="flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold font-mono text-sm text-foreground">{name}</span>
-                    {isSystem && <span className="text-xs bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded font-medium">System</span>}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {!isSystem && (
-                    <>
-                      <button onClick={e => { e.stopPropagation(); setImportTable(name); setTimeout(() => fileRef.current?.click(), 50); }}
-                        className="flex items-center gap-1 text-xs px-2.5 py-1.5 border border-border rounded-lg hover:bg-muted transition-colors">
-                        <Upload size={12} /> Import CSV
-                      </button>
-                      <button onClick={e => { e.stopPropagation(); setAddColTable(name); }}
-                        className="flex items-center gap-1 text-xs px-2.5 py-1.5 border border-border rounded-lg hover:bg-muted transition-colors">
-                        <Plus size={12} /> Kolom
-                      </button>
-                      <button onClick={e => { e.stopPropagation(); handleDropTable(name); }}
-                        className="flex items-center gap-1 text-xs px-2.5 py-1.5 border border-destructive/30 text-destructive rounded-lg hover:bg-destructive/10 transition-colors">
-                        <Trash2 size={12} /> Hapus
-                      </button>
-                    </>
-                  )}
-                  {open ? <ChevronDown size={16} className="text-muted-foreground" /> : <ChevronRight size={16} className="text-muted-foreground" />}
-                </div>
-              </div>
-
-              {/* Columns list */}
-              {open && (
-                <div className="border-t border-border bg-muted/20">
-                  {loadingCols[name] ? (
-                    <div className="flex justify-center py-6"><Loader2 className="animate-spin text-primary" /></div>
-                  ) : cols.length === 0 ? (
-                    <div className="text-center py-6 text-muted-foreground text-sm">Tidak ada kolom</div>
-                  ) : (
-                    <table className="w-full text-sm">
-                      <thead>
-                        <tr className="border-b border-border">
-                          <th className="text-left px-5 py-2.5 text-xs font-semibold text-muted-foreground uppercase tracking-wide">Kolom</th>
-                          <th className="text-left px-5 py-2.5 text-xs font-semibold text-muted-foreground uppercase tracking-wide">Tipe</th>
-                          <th className="text-left px-5 py-2.5 text-xs font-semibold text-muted-foreground uppercase tracking-wide">Nullable</th>
-                          {!isSystem && <th className="px-5 py-2.5"></th>}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border">
-                        {cols.map((col: Column) => (
-                          <tr key={col.column_name} className="hover:bg-muted/30 transition-colors">
-                            <td className="px-5 py-2.5 font-mono font-semibold text-foreground">{col.column_name}</td>
-                            <td className="px-5 py-2.5">
-                              <span className={`text-xs px-2 py-0.5 rounded font-medium ${typeColor[col.data_type] ?? 'bg-gray-100 text-gray-700'}`}>
-                                {col.data_type}
-                              </span>
-                            </td>
-                            <td className="px-5 py-2.5 text-muted-foreground text-xs">{col.is_nullable === 'YES' ? 'Ya' : 'Tidak'}</td>
-                            {!isSystem && (
-                              <td className="px-5 py-2.5 text-right">
-                                <button onClick={() => handleDropColumn(name, col.column_name)}
-                                  className="text-destructive/60 hover:text-destructive p-1 rounded hover:bg-destructive/10 transition-colors">
-                                  <Trash2 size={13} />
-                                </button>
-                              </td>
-                            )}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
     </div>
   );
 }
