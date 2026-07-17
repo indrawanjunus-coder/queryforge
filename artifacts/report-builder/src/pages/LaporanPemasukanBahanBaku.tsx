@@ -104,8 +104,15 @@ export default function LaporanPemasukanBahanBaku() {
         @media print {
           body * { visibility: hidden !important; }
           #print-area, #print-area * { visibility: visible !important; }
-          #print-area { position: fixed; inset: 0; }
-          @page { size: A4 landscape; margin: 6mm; }
+          #print-area {
+            position: static !important;
+            width: 100% !important;
+            overflow: visible !important;
+          }
+          @page { size: A4 landscape; margin: 8mm; }
+          #print-area thead { display: table-header-group !important; }
+          #print-area tfoot { display: table-footer-group !important; }
+          #print-area tbody tr { page-break-inside: avoid; }
         }
       `}</style>
 
