@@ -2,6 +2,7 @@ import { Router } from "express";
 import bcrypt from "bcryptjs";
 import { pool } from "@workspace/db";
 import { requireAuth, requireRole } from "../middleware/requireAuth";
+import { logActivity } from "../lib/activityLogger";
 
 const router = Router();
 const adminOnly = requireRole("Admin");
@@ -48,6 +49,7 @@ router.post("/", requireAuth, adminOnly, async (req, res) => {
        VALUES ($1,$2,$3,$4,NOW(),NOW()) RETURNING id, name, username, role_id`,
       [name.trim(), username.trim(), hash, roleId]
     );
+    await logActivity({ req, action: "CREATE_USER", category: "user", entityType: "user", entityId: r.rows[0].id, entityName: name.trim() });
     res.status(201).json(r.rows[0]);
   } catch (e: any) {
     if (e.code === "23505") { res.status(400).json({ error: "Username sudah dipakai" }); return; }
@@ -72,6 +74,7 @@ router.put("/:id", requireAuth, adminOnly, async (req, res) => {
       [name.trim(), username.trim(), roleId, id]
     );
     if (!r.rows[0]) { res.status(404).json({ error: "User not found" }); return; }
+    await logActivity({ req, action: "UPDATE_USER", category: "user", entityType: "user", entityId: id, entityName: r.rows[0].name });
     res.json(r.rows[0]);
   } catch (e: any) {
     if (e.code === "23505") { res.status(400).json({ error: "Username sudah dipakai" }); return; }
@@ -91,6 +94,7 @@ router.delete("/:id", requireAuth, adminOnly, async (req, res) => {
   if (SYSTEM_USERS.includes(check.rows[0].username)) {
     res.status(403).json({ error: "Tidak bisa menghapus user sistem" }); return;
   }
+  await logActivity({ req, action: "DELETE_USER", category: "user", entityType: "user", entityId: id, entityName: check.rows[0].username });
   await pool.query("DELETE FROM report_assignments WHERE user_id=$1", [id]);
   await pool.query("DELETE FROM users WHERE id=$1", [id]);
   res.status(204).send();
@@ -121,6 +125,7 @@ router.post("/:id/reset-password", requireAuth, async (req, res) => {
 
   const hash = bcrypt.hashSync(newPassword, 10);
   await pool.query("UPDATE users SET password_hash=$1, updated_date=NOW() WHERE id=$2", [hash, id]);
+  await logActivity({ req, action: "RESET_PASSWORD", category: "user", entityType: "user", entityId: id, details: { isSelf, byAdmin: isAdm } });
   res.json({ ok: true });
 });
 
@@ -150,6 +155,7 @@ router.put("/:id/reports", requireAuth, requireRole("Admin", "Manager"), async (
       [rid, id, assignedBy]
     );
   }
+  await logActivity({ req, action: "UPDATE_USER_REPORTS", category: "user", entityType: "user", entityId: id, details: { reportCount: reportIds.length } });
   res.json({ ok: true });
 });
 

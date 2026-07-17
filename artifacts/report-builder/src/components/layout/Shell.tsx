@@ -2,7 +2,7 @@ import React from "react";
 import { Link, useLocation } from "wouter";
 import {
   LayoutDashboard, FileText, Plus, Database, LogOut,
-  Users, ShieldCheck,
+  Users, ShieldCheck, Settings, Activity,
 } from "lucide-react";
 import { useAuth, canCreate, isAdmin } from "../../context/AuthContext";
 
@@ -19,6 +19,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
     ...(user && isAdmin(user.role) ? [
       { href: "/roles",    label: "Master Role",       icon: ShieldCheck },
       { href: "/db-admin", label: "Kelola Database",   icon: Database },
+      { href: "/logs",     label: "Log Aktivitas",     icon: Activity },
+      { href: "/settings", label: "Pengaturan",        icon: Settings },
     ] : []),
   ];
 
@@ -42,26 +44,26 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </div>
 
         {/* Nav */}
-        <nav className="flex-1 py-6 flex flex-col gap-1 px-4">
+        <nav className="flex-1 py-4 flex flex-col gap-0.5 px-3 overflow-y-auto">
           {navItems.map(item => {
             const isActive = location === item.href || (item.href !== "/" && location.startsWith(item.href));
             return (
               <Link key={item.href} href={item.href}
-                className={`flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${
+                className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-150 ${
                   isActive
                     ? "bg-primary/10 text-primary shadow-sm ring-1 ring-primary/20"
                     : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"
                 }`}>
-                <item.icon size={18} />
+                <item.icon size={17} />
                 {item.label}
               </Link>
             );
           })}
         </nav>
 
-        {/* New Report button (admin/manager only) */}
+        {/* New Report button */}
         {user && canCreate(user.role) && (
-          <div className="px-4 pb-2">
+          <div className="px-3 pb-2">
             <Link href="/reports/new"
               className="flex items-center justify-center w-full gap-2 bg-primary hover:bg-primary/90 text-primary-foreground px-4 py-2.5 rounded-lg text-sm font-semibold transition-all shadow-md hover:shadow-lg hover:-translate-y-0.5">
               <Plus size={18} /> Buat Report
@@ -71,7 +73,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
         {/* User info + logout */}
         {user && (
-          <div className="p-4 border-t border-sidebar-border/50">
+          <div className="p-3 border-t border-sidebar-border/50">
             <div className="flex items-center gap-3 px-2 py-2 rounded-lg">
               <div className="w-8 h-8 rounded-full bg-primary/20 flex items-center justify-center text-primary font-bold text-sm shrink-0">
                 {user.name.charAt(0)}

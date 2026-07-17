@@ -11,6 +11,8 @@ import Login from './pages/Login';
 import DbAdmin from './pages/DbAdmin';
 import UserManagement from './pages/UserManagement';
 import RoleMaster from './pages/RoleMaster';
+import Settings from './pages/Settings';
+import ActivityLog from './pages/ActivityLog';
 import NotFound from './pages/not-found';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { Loader2 } from 'lucide-react';
@@ -36,15 +38,17 @@ function ProtectedRouter() {
   return (
     <Shell>
       <Switch>
-        <Route path="/" component={Dashboard} />
-        <Route path="/reports" component={Reports} />
-        <Route path="/reports/new" component={ReportBuilder} />
-        <Route path="/reports/:id/edit" component={ReportBuilder} />
-        <Route path="/reports/:id/run" component={ReportViewer} />
-        <Route path="/users" component={UserManagement} />
-        <Route path="/roles" component={RoleMaster} />
-        <Route path="/db-admin" component={DbAdmin} />
-        <Route component={NotFound} />
+        <Route path="/"                  component={Dashboard} />
+        <Route path="/reports"           component={Reports} />
+        <Route path="/reports/new"       component={ReportBuilder} />
+        <Route path="/reports/:id/edit"  component={ReportBuilder} />
+        <Route path="/reports/:id/run"   component={ReportViewer} />
+        <Route path="/users"             component={UserManagement} />
+        <Route path="/roles"             component={RoleMaster} />
+        <Route path="/db-admin"          component={DbAdmin} />
+        <Route path="/logs"              component={ActivityLog} />
+        <Route path="/settings"          component={Settings} />
+        <Route                           component={NotFound} />
       </Switch>
     </Shell>
   );

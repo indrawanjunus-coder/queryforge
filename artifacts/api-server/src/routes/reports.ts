@@ -8,6 +8,7 @@ import {
 } from "@workspace/api-zod";
 import { buildReportSQL } from "../lib/queryBuilder";
 import { requireAuth, requireRole } from "../middleware/requireAuth";
+import { logActivity } from "../lib/activityLogger";
 
 const router = Router();
 const canManage = requireRole("Admin", "Manager");
@@ -89,6 +90,7 @@ router.post("/", requireAuth, canManage, async (req, res): Promise<void> => {
     filters: (d.filters ?? []) as any,
     sortBy: d.sortBy ?? null, sortDir: d.sortDir ?? null, limitRows: d.limitRows ?? null,
   }).returning();
+  await logActivity({ req, action: "CREATE_REPORT", category: "report", entityType: "report", entityId: report.id, entityName: report.name });
   res.status(201).json(fmt(report));
 });
 
@@ -108,6 +110,7 @@ router.put("/:id", requireAuth, canManage, async (req, res): Promise<void> => {
     updatedAt: new Date(),
   }).where(eq(reportsTable.id, paramsParsed.data.id)).returning();
   if (!report) { res.status(404).json({ error: "Report not found" }); return; }
+  await logActivity({ req, action: "UPDATE_REPORT", category: "report", entityType: "report", entityId: report.id, entityName: report.name });
   res.json(fmt(report));
 });
 
@@ -115,8 +118,9 @@ router.put("/:id", requireAuth, canManage, async (req, res): Promise<void> => {
 router.delete("/:id", requireAuth, canManage, async (req, res): Promise<void> => {
   const parsed = DeleteReportParams.safeParse({ id: parseInt(str(req.params.id), 10) });
   if (!parsed.success) { res.status(400).json({ error: "Invalid ID" }); return; }
-  const deleted = await db.delete(reportsTable).where(eq(reportsTable.id, parsed.data.id)).returning({ id: reportsTable.id });
+  const deleted = await db.delete(reportsTable).where(eq(reportsTable.id, parsed.data.id)).returning({ id: reportsTable.id, name: reportsTable.name });
   if (!deleted.length) { res.status(404).json({ error: "Report not found" }); return; }
+  await logActivity({ req, action: "DELETE_REPORT", category: "report", entityType: "report", entityId: deleted[0].id, entityName: deleted[0].name });
   res.status(204).send();
 });
 
@@ -180,6 +184,7 @@ router.post("/:id/run", requireAuth, async (req, res): Promise<void> => {
   }
 
   await db.insert(reportRunsTable).values({ reportId: report.id, rowCount, executionMs, success, error: errorMsg });
+  await logActivity({ req, action: "RUN_REPORT", category: "report", entityType: "report", entityId: report.id, entityName: report.name, details: { rowCount, executionMs, success } });
 
   if (!success) {
     res.status(400).json({ columns: [], rows: [], rowCount: 0, executionMs, sql, error: errorMsg }); return;
@@ -225,6 +230,7 @@ router.put("/:id/assign", requireAuth, requireRole("Admin", "Manager"), async (r
       [reportId, uid, assignedBy]
     );
   }
+  await logActivity({ req, action: "ASSIGN_REPORT", category: "report", entityType: "report", entityId: reportId, details: { userIds } });
   res.json({ ok: true });
 });
 

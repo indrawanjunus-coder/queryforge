@@ -1,1 +1,2 @@
 - [Auth & RBAC setup](auth-rbac.md) — bcryptjs + express-session auth; seed passwords with workspace tsx binary, not api-server's own tsx.
+- [Activity logging](activity-logging.md) — logActivity() helper in lib/activityLogger.ts; call after successful mutations; never let it throw.

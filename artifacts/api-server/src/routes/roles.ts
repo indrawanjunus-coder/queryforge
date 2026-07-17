@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { pool } from "@workspace/db";
 import { requireAuth, requireRole } from "../middleware/requireAuth";
+import { logActivity } from "../lib/activityLogger";
 
 const router = Router();
 const adminOnly = requireRole("Admin");
@@ -28,6 +29,7 @@ router.post("/", requireAuth, adminOnly, async (req, res) => {
       `INSERT INTO roles (role, "desc", created_date) VALUES ($1,$2,NOW()) RETURNING *`,
       [role.trim(), desc?.trim() ?? null]
     );
+    await logActivity({ req, action: "CREATE_ROLE", category: "role", entityType: "role", entityId: r.rows[0].id, entityName: role.trim() });
     res.status(201).json(r.rows[0]);
   } catch (e: any) {
     if (e.code === "23505") { res.status(400).json({ error: "Nama role sudah ada" }); return; }
@@ -53,6 +55,7 @@ router.put("/:id", requireAuth, adminOnly, async (req, res) => {
       `UPDATE roles SET role=$1, "desc"=$2 WHERE id=$3 RETURNING *`,
       [role.trim(), desc?.trim() ?? null, id]
     );
+    await logActivity({ req, action: "UPDATE_ROLE", category: "role", entityType: "role", entityId: id, entityName: role.trim() });
     res.json(r.rows[0]);
   } catch (e: any) {
     if (e.code === "23505") { res.status(400).json({ error: "Nama role sudah ada" }); return; }
@@ -72,6 +75,7 @@ router.delete("/:id", requireAuth, adminOnly, async (req, res) => {
   if (used.rows.length) {
     res.status(400).json({ error: "Role masih dipakai oleh user, pindahkan dulu" }); return;
   }
+  await logActivity({ req, action: "DELETE_ROLE", category: "role", entityType: "role", entityId: id, entityName: cur.rows[0].role });
   await pool.query("DELETE FROM roles WHERE id=$1", [id]);
   res.status(204).send();
 });

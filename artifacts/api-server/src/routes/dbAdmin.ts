@@ -3,6 +3,7 @@ import multer from "multer";
 import { parse } from "csv-parse/sync";
 import { pool } from "@workspace/db";
 import { requireAuth, requireRole } from "../middleware/requireAuth";
+import { logActivity } from "../lib/activityLogger";
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
@@ -114,6 +115,7 @@ router.post("/tables", requireAuth, adminOnly, async (req, res) => {
   }
   try {
     await pool.query(`CREATE TABLE ${qi(tbl)} (${colDefs.join(", ")})`);
+    await logActivity({ req, action: "CREATE_TABLE", category: "database", entityType: "table", entityName: tbl, details: { columns: columns.length } });
     res.json({ ok: true, tableName: tbl });
   } catch (err: any) { res.status(400).json({ error: err.message }); }
 });
@@ -126,6 +128,7 @@ router.delete("/tables/:tableName", requireAuth, adminOnly, async (req, res) => 
   assertIdent(tbl, "table name");
   try {
     await pool.query(`DROP TABLE IF EXISTS ${qi(tbl)} CASCADE`);
+    await logActivity({ req, action: "DROP_TABLE", category: "database", entityType: "table", entityName: tbl });
     res.json({ ok: true });
   } catch (err: any) { res.status(400).json({ error: err.message }); }
 });
@@ -140,6 +143,7 @@ router.post("/tables/:tableName/columns", requireAuth, adminOnly, async (req, re
   if (!pgType) { res.status(400).json({ error: `Unknown type: ${type}` }); return; }
   try {
     await pool.query(`ALTER TABLE ${qi(tbl)} ADD COLUMN ${qi(name)} ${pgType}${!nullable ? " NOT NULL" : ""}`);
+    await logActivity({ req, action: "ADD_COLUMN", category: "database", entityType: "column", entityName: `${tbl}.${name}`, details: { type, nullable } });
     res.json({ ok: true });
   } catch (err: any) { res.status(400).json({ error: err.message }); }
 });
@@ -160,6 +164,7 @@ router.delete("/tables/:tableName/columns/:columnName", requireAuth, adminOnly, 
   assertIdent(tbl, "table name"); assertIdent(col, "column name");
   try {
     await pool.query(`ALTER TABLE ${qi(tbl)} DROP COLUMN IF EXISTS ${qi(col)}`);
+    await logActivity({ req, action: "DROP_COLUMN", category: "database", entityType: "column", entityName: `${tbl}.${col}` });
     res.json({ ok: true });
   } catch (err: any) { res.status(400).json({ error: err.message }); }
 });
@@ -194,6 +199,7 @@ router.post("/tables/:tableName/import-csv", requireAuth, adminOnly,
         await pool.query(`INSERT INTO ${qi(tbl)} (${colList}) VALUES (${placeholders})`, values);
         inserted++;
       }
+      await logActivity({ req, action: "IMPORT_CSV", category: "database", entityType: "table", entityName: tbl, details: { inserted, file: req.file!.originalname } });
       res.json({ ok: true, inserted });
     } catch (err: any) { res.status(400).json({ error: err.message }); }
   }
