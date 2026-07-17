@@ -282,7 +282,7 @@ export default function LaporanPemasukanBahanBaku() {
                     <th rowSpan={2} style={thS}>Nomor</th>
                     <th rowSpan={2} style={thS}>Tanggal</th>
                     <th rowSpan={2} style={thS}>Kode<br/>HS</th>
-                    <th style={thS}>Nomor</th>
+                    <th rowSpan={2} style={thS}>Nomor/<br/>Seri<br/>Barang</th>
                     <th rowSpan={2} style={thS}>Jenis<br/>Dokumen</th>
                     <th rowSpan={2} style={thS}>Nomor</th>
                     <th rowSpan={2} style={thS}>Tanggal</th>
@@ -292,7 +292,6 @@ export default function LaporanPemasukanBahanBaku() {
                     <th style={thS}>Nilai<br/>Barang</th>
                   </tr>
                   <tr style={{ background: '#ddd' }}>
-                    <th style={thS}>Seri<br/>Barang</th>
                     <th style={thS}>IDR</th>
                     <th style={thS}></th>
                     <th style={thS}>USD</th>
@@ -311,7 +310,7 @@ export default function LaporanPemasukanBahanBaku() {
                         <td style={{ ...tdS, textAlign: 'center' }}>{row.nomor_pib}</td>
                         <td style={{ ...tdS, textAlign: 'center' }}>{fmtDate(row.tanggal_pib)}</td>
                         <td style={{ ...tdS, textAlign: 'center' }}>{row.kode_hs ?? ''}</td>
-                        <td style={{ ...tdS, textAlign: 'center' }}>{row.seri_barang}</td>
+                        <td style={{ ...tdS, textAlign: 'center' }}></td>
                         <td style={{ ...tdS, textAlign: 'center' }}>{row.jenis_dokumen_brg}</td>
                         <td style={{ ...tdS, textAlign: 'center' }}>{row.nomor_grpo}</td>
                         <td style={{ ...tdS, textAlign: 'center' }}>{fmtDate(row.tanggal_grpo)}</td>
