@@ -1,0 +1,344 @@
+import React, { useState, useRef, useCallback } from 'react';
+import { Link } from 'wouter';
+import { ArrowLeft, Printer, RefreshCcw, AlertTriangle } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+
+/* ─── types ─────────────────────────────────────── */
+interface PemasukanRow {
+  id: number;
+  no: number;
+  tgl_rekam: string | null;
+  jenis_dokumen: string;
+  nomor_pib: string;
+  tanggal_pib: string;
+  kode_hs: string | null;
+  seri_barang: number;
+  jenis_dokumen_brg: string;
+  nomor_grpo: string;
+  tanggal_grpo: string;
+  kode_bb: string;
+  deskripsi_kode_bb: string;
+  nama_uraian_barang: string;
+  nama_barang: string;
+  satuan: string;
+  jumlah: string;
+  mata_uang_idr: string;
+  nilai_barang_idr: string;
+  mata_uang_usd: string;
+  nilai_barang_usd: string;
+  total_idr: string;
+  total_usd: string;
+  gudang: string;
+  penerima_subkontrak: string | null;
+  negara_asal_bb: string;
+}
+interface Totals { total_jumlah: string; grand_total_idr: string; grand_total_usd: string; }
+interface ApiResponse { rows: PemasukanRow[]; totals: Totals; }
+
+/* ─── helpers ────────────────────────────────────── */
+const fmt = (v: string | number | null | undefined, dec = 2) => {
+  if (v == null || v === '') return '';
+  const n = typeof v === 'string' ? parseFloat(v) : v;
+  if (isNaN(n)) return String(v);
+  return n.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+};
+const fmtDate = (v: string | null) => {
+  if (!v) return '';
+  const d = new Date(v);
+  const m = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  return `${String(d.getUTCDate()).padStart(2,'0')}-${m[d.getUTCMonth()]}-${d.getUTCFullYear()}`;
+};
+
+/* ─── component ──────────────────────────────────── */
+export default function LaporanPemasukanBahanBaku() {
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo,   setDateTo]   = useState('');
+  const printRef = useRef<HTMLDivElement>(null);
+
+  /* build query string */
+  const params = new URLSearchParams();
+  if (dateFrom) params.set('date_from', dateFrom);
+  if (dateTo)   params.set('date_to',   dateTo);
+
+  const { data, isLoading, isError, refetch } = useQuery<ApiResponse>({
+    queryKey: ['laporan-pemasukan-bb', dateFrom, dateTo],
+    queryFn: async () => {
+      const res = await fetch(
+        `/api/laporan/pemasukan-bahan-baku?${params}`,
+        { credentials: 'include' }
+      );
+      if (!res.ok) throw new Error(await res.text());
+      return res.json();
+    },
+  });
+
+  const handlePrint = useCallback(() => window.print(), []);
+
+  const rows   = data?.rows   ?? [];
+  const totals = data?.totals;
+
+  /* carry-forward tgl_rekam */
+  let lastTglRekam: string | null = null;
+
+  return (
+    <div className="flex h-screen bg-background overflow-hidden font-sans">
+      {/* ── screen-only side bar ── */}
+      <style>{`
+        @media print {
+          body * { visibility: hidden !important; }
+          #print-area, #print-area * { visibility: visible !important; }
+          #print-area { position: fixed; inset: 0; }
+          @page { size: A4 landscape; margin: 6mm; }
+        }
+      `}</style>
+
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* ── toolbar (screen only) ── */}
+        <header className="h-14 border-b border-border bg-card px-6 flex items-center gap-3 shrink-0 shadow-sm print:hidden">
+          <Link href="/" className="text-muted-foreground hover:text-foreground transition-colors">
+            <ArrowLeft size={18} />
+          </Link>
+          <h1 className="text-base font-bold text-foreground flex-1">
+            Laporan Pemasukan Bahan Baku
+          </h1>
+
+          {/* date filters */}
+          <label className="text-sm text-muted-foreground">Dari</label>
+          <input
+            type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)}
+            className="border border-border rounded px-2 py-1 text-sm bg-background"
+          />
+          <label className="text-sm text-muted-foreground">s/d</label>
+          <input
+            type="date" value={dateTo} onChange={e => setDateTo(e.target.value)}
+            className="border border-border rounded px-2 py-1 text-sm bg-background"
+          />
+          <button
+            onClick={() => refetch()}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-border text-sm hover:bg-accent transition-colors"
+          >
+            <RefreshCcw size={14} /> Muat
+          </button>
+          <button
+            onClick={handlePrint}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-primary text-primary-foreground text-sm hover:bg-primary/90 transition-colors"
+          >
+            <Printer size={14} /> Cetak / PDF
+          </button>
+        </header>
+
+        {/* ── content ── */}
+        <main className="flex-1 overflow-auto p-4">
+          {isLoading && (
+            <div className="flex items-center justify-center h-full">
+              <RefreshCcw className="animate-spin text-primary w-8 h-8" />
+            </div>
+          )}
+          {isError && (
+            <div className="flex flex-col items-center justify-center h-full gap-2 text-destructive">
+              <AlertTriangle size={32} />
+              <p className="font-medium">Gagal memuat data</p>
+            </div>
+          )}
+
+          {!isLoading && !isError && (
+            /* ── PRINT AREA ── */
+            <div id="print-area" ref={printRef}
+              style={{ fontFamily: 'Arial, sans-serif', fontSize: '7.5px', color: '#000', background: '#fff' }}
+            >
+              {/* ── LETTERHEAD ── */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 4 }}>
+                {/* left */}
+                <div style={{ textAlign: 'left', lineHeight: 1.4 }}>
+                  <div style={{ fontWeight: 'bold' }}>PT. Arena Agro Andalan</div>
+                  <div style={{ fontWeight: 'bold' }}>HEAD OFFICE</div>
+                  <div>RP. SOEROSO NO. 32</div>
+                  <div>RT. 010 RW. 005</div>
+                  <div>CIKINI - MENTENG</div>
+                  <div>Indonesia 10330</div>
+                </div>
+                {/* center */}
+                <div style={{ textAlign: 'center', flex: 1, lineHeight: 1.6 }}>
+                  <div style={{ fontWeight: 'bold', fontSize: '10px' }}>Laporan Pemasukan Bahan Baku</div>
+                  {rows.length > 0 && (
+                    <div>Nomor PIB &nbsp;&nbsp;: {rows[0].nomor_pib}</div>
+                  )}
+                </div>
+                {/* right */}
+                <div style={{ textAlign: 'right', lineHeight: 1.4 }}>
+                  <div style={{ fontWeight: 'bold' }}>PABRIK / WAREHOUSE</div>
+                  <div>PONDOK RT 003 RW 008</div>
+                  <div>PONDOK, NGADIROJO,</div>
+                  <div>WONOGIRI, JAWA TENGAH</div>
+                </div>
+              </div>
+
+              {/* ── TABLE ── */}
+              <table style={{
+                width: '100%', borderCollapse: 'collapse',
+                fontSize: '6.5px', tableLayout: 'auto',
+              }}>
+                <colgroup>
+                  {/* No | Tgl Rekam | Jenis Dok | Nomor PIB | Tgl PIB | Kode HS | Seri | Jenis Brg | Nomor GRPO | Tgl GRPO | Kode BB | Deskripsi | Nama Uraian | Nama Barang | Satuan | Jumlah | MU IDR | Nilai IDR | MU USD | Nilai USD | Total IDR | Total USD | Gudang | Penerima | Negara */}
+                  <col style={{ width: '1.5%' }} />
+                  <col style={{ width: '4.5%' }} />
+                  <col style={{ width: '4.5%' }} />
+                  <col style={{ width: '4%' }} />
+                  <col style={{ width: '4.5%' }} />
+                  <col style={{ width: '2%' }} />
+                  <col style={{ width: '2%' }} />
+                  <col style={{ width: '3%' }} />
+                  <col style={{ width: '5%' }} />
+                  <col style={{ width: '4.5%' }} />
+                  <col style={{ width: '5%' }} />
+                  <col style={{ width: '10%' }} />
+                  <col style={{ width: '5%' }} />
+                  <col style={{ width: '4%' }} />
+                  <col style={{ width: '2.5%' }} />
+                  <col style={{ width: '3.5%' }} />
+                  <col style={{ width: '2%' }} />
+                  <col style={{ width: '5%' }} />
+                  <col style={{ width: '2%' }} />
+                  <col style={{ width: '3.5%' }} />
+                  <col style={{ width: '6.5%' }} />
+                  <col style={{ width: '4.5%' }} />
+                  <col style={{ width: '3.5%' }} />
+                  <col style={{ width: '4%' }} />
+                  <col style={{ width: '4%' }} />
+                </colgroup>
+
+                <thead>
+                  {/* ── Header Row 1 (group labels) ── */}
+                  <tr style={{ background: '#ddd' }}>
+                    <th rowSpan={3} style={thS}>No.</th>
+                    <th rowSpan={3} style={thS}>Tgl<br/>Rekam</th>
+                    <th rowSpan={3} style={thS}>Jenis<br/>Dokumen<br/>BC 2.0/BC<br/>2.4/BC<br/>2.5/BC 2.8</th>
+                    <th colSpan={4} style={thS}>Dokumen Pabean</th>
+                    <th colSpan={3} style={thS}>Bukti Penerimaan Barang</th>
+                    <th rowSpan={3} style={thS}>Kode<br/>BB</th>
+                    <th rowSpan={3} style={thS}>Deskripsi Kode BB</th>
+                    <th rowSpan={3} style={thS}>Nama Uraian<br/>Barang</th>
+                    <th rowSpan={3} style={thS}>Nama<br/>Barang</th>
+                    <th rowSpan={3} style={thS}>Satuan</th>
+                    <th rowSpan={3} style={thS}>Jumlah</th>
+                    <th colSpan={2} style={thS}>Mata Uang /<br/>Nilai Barang</th>
+                    <th colSpan={2} style={thS}>Mata Uang /<br/>Nilai Barang</th>
+                    <th rowSpan={3} style={thS}>Total IDR</th>
+                    <th rowSpan={3} style={thS}>Total USD</th>
+                    <th rowSpan={3} style={thS}>Gudang</th>
+                    <th rowSpan={3} style={thS}>Penerima<br/>Subkontrak</th>
+                    <th rowSpan={3} style={thS}>Negara<br/>Asal BB</th>
+                  </tr>
+                  {/* ── Header Row 2 (sub-column labels) ── */}
+                  <tr style={{ background: '#ddd' }}>
+                    {/* Dokumen Pabean */}
+                    <th rowSpan={2} style={thS}>Nomor</th>
+                    <th rowSpan={2} style={thS}>Tanggal</th>
+                    <th rowSpan={2} style={thS}>Kode<br/>HS</th>
+                    <th style={thS}>Nomor</th>
+                    {/* Bukti Penerimaan */}
+                    <th rowSpan={2} style={thS}>Jenis<br/>Dokumen</th>
+                    <th rowSpan={2} style={thS}>Nomor</th>
+                    <th rowSpan={2} style={thS}>Tanggal</th>
+                    {/* IDR */}
+                    <th style={thS}>Mata<br/>Uang</th>
+                    <th style={thS}>Nilai<br/>Barang</th>
+                    {/* USD */}
+                    <th style={thS}>Mata<br/>Uang</th>
+                    <th style={thS}>Nilai<br/>Barang</th>
+                  </tr>
+                  {/* ── Header Row 3 ── */}
+                  <tr style={{ background: '#ddd' }}>
+                    <th style={thS}>Seri<br/>Barang</th>
+                    {/* IDR/USD placeholders (colspans above didn't rowspan) */}
+                    <th style={thS}>IDR</th>
+                    <th style={thS}></th>
+                    <th style={thS}>USD</th>
+                    <th style={thS}></th>
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {rows.map((row, idx) => {
+                    const showTgl = row.tgl_rekam != null;
+                    if (row.tgl_rekam) lastTglRekam = row.tgl_rekam;
+                    const isOdd = idx % 2 === 0;
+                    return (
+                      <tr key={row.id} style={{ background: isOdd ? '#fff' : '#f8f8f8' }}>
+                        <td style={{ ...tdS, textAlign: 'center' }}>{row.no}</td>
+                        <td style={{ ...tdS, textAlign: 'center' }}>
+                          {showTgl ? fmtDate(row.tgl_rekam) : ''}
+                        </td>
+                        <td style={{ ...tdS, textAlign: 'center' }}>{row.jenis_dokumen}</td>
+                        <td style={{ ...tdS, textAlign: 'center' }}>{row.nomor_pib}</td>
+                        <td style={{ ...tdS, textAlign: 'center' }}>{fmtDate(row.tanggal_pib)}</td>
+                        <td style={{ ...tdS, textAlign: 'center' }}>{row.kode_hs ?? ''}</td>
+                        <td style={{ ...tdS, textAlign: 'center' }}>{row.seri_barang}</td>
+                        <td style={{ ...tdS, textAlign: 'center' }}>{row.jenis_dokumen_brg}</td>
+                        <td style={{ ...tdS, textAlign: 'center' }}>{row.nomor_grpo}</td>
+                        <td style={{ ...tdS, textAlign: 'center' }}>{fmtDate(row.tanggal_grpo)}</td>
+                        <td style={{ ...tdS }}>{row.kode_bb}</td>
+                        <td style={{ ...tdS }}>{row.deskripsi_kode_bb}</td>
+                        <td style={{ ...tdS }}>{row.nama_uraian_barang}</td>
+                        <td style={{ ...tdS }}>{row.nama_barang}</td>
+                        <td style={{ ...tdS, textAlign: 'center' }}>{row.satuan}</td>
+                        <td style={{ ...tdS, textAlign: 'right' }}>{fmt(row.jumlah, 4)}</td>
+                        <td style={{ ...tdS, textAlign: 'center' }}>{row.mata_uang_idr}</td>
+                        <td style={{ ...tdS, textAlign: 'right' }}>{fmt(row.nilai_barang_idr)}</td>
+                        <td style={{ ...tdS, textAlign: 'center' }}>{row.mata_uang_usd}</td>
+                        <td style={{ ...tdS, textAlign: 'right' }}>{fmt(row.nilai_barang_usd)}</td>
+                        <td style={{ ...tdS, textAlign: 'right' }}>{fmt(row.total_idr)}</td>
+                        <td style={{ ...tdS, textAlign: 'right' }}>{fmt(row.total_usd)}</td>
+                        <td style={{ ...tdS, textAlign: 'center' }}>{row.gudang}</td>
+                        <td style={{ ...tdS }}>{row.penerima_subkontrak ?? ''}</td>
+                        <td style={{ ...tdS }}>{row.negara_asal_bb}</td>
+                      </tr>
+                    );
+                  })}
+
+                  {/* Grand Total row */}
+                  {totals && (
+                    <tr style={{ background: '#ddd', fontWeight: 'bold' }}>
+                      <td colSpan={9} style={{ ...tdS, textAlign: 'center', fontWeight: 'bold' }}>
+                        Grand Total
+                      </td>
+                      <td colSpan={6} style={tdS}></td>
+                      <td style={{ ...tdS, textAlign: 'right', fontWeight: 'bold' }}>
+                        {fmt(totals.total_jumlah, 4)}
+                      </td>
+                      <td colSpan={4} style={tdS}></td>
+                      <td style={{ ...tdS, textAlign: 'right', fontWeight: 'bold' }}>
+                        {fmt(totals.grand_total_idr)}
+                      </td>
+                      <td style={{ ...tdS, textAlign: 'right', fontWeight: 'bold' }}>
+                        {fmt(totals.grand_total_usd)}
+                      </td>
+                      <td colSpan={3} style={tdS}></td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+
+              {rows.length === 0 && !isLoading && (
+                <p style={{ textAlign: 'center', padding: '20px', color: '#666' }}>
+                  Tidak ada data untuk periode yang dipilih.
+                </p>
+              )}
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+/* ── shared cell styles ──────────────────────────── */
+const border = '1px solid #999';
+const thS: React.CSSProperties = {
+  border, padding: '2px 2px', textAlign: 'center',
+  verticalAlign: 'middle', fontWeight: 'bold', lineHeight: 1.3,
+  whiteSpace: 'pre-line',
+};
+const tdS: React.CSSProperties = {
+  border, padding: '1px 2px', verticalAlign: 'middle', lineHeight: 1.3,
+};

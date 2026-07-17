@@ -1,6 +1,7 @@
 import app from "./app";
 import { logger } from "./lib/logger";
 import { initFolderSync } from "./lib/folderSync";
+import { initPemasukanBahanBaku } from "./lib/seedPemasukanBahanBaku";
 
 const rawPort = process.env["PORT"];
 
@@ -17,7 +18,7 @@ if (Number.isNaN(port) || port <= 0) {
 }
 
 // Run startup tasks then begin listening
-initFolderSync()
+Promise.all([initFolderSync(), initPemasukanBahanBaku()])
   .then(() => {
     app.listen(port, (err) => {
       if (err) {

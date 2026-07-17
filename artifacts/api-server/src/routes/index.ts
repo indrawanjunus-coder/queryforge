@@ -9,6 +9,7 @@ import dbAdminRouter  from "./dbAdmin";
 import settingsRouter from "./settings";
 import logsRouter     from "./logs";
 import foldersRouter  from "./folders";
+import laporanRouter  from "./laporan";
 
 const router = Router();
 
@@ -22,5 +23,6 @@ router.use("/db-admin", dbAdminRouter);
 router.use("/settings", settingsRouter);
 router.use("/logs",     logsRouter);
 router.use("/folders",  foldersRouter);
+router.use("/laporan",  laporanRouter);
 
 export default router;
