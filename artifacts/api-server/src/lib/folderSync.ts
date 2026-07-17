@@ -512,6 +512,11 @@ export async function syncTableFromFolder(
             if (val !== null && numericTypes.has(colType)) {
               val = val.replace(/,(?=\d)/g, "");
             }
+            // Also strip for text/varchar when the value is purely a number with thousand separators
+            // (e.g. SAP DocNum "250,009,785" stored as VARCHAR)
+            if (val !== null && !numericTypes.has(colType) && /^\d{1,3}(,\d{3})+(\.\d+)?$/.test(val)) {
+              val = val.replace(/,/g, "");
+            }
           } else {
             // ── Formula column ────────────────────────────────────────────
             val = evalFormula(
