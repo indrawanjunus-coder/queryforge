@@ -248,27 +248,43 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
   } catch (err: any) {
     handleErr(res, err); return;
   }
-  const { enabled, sync_mode, auto_sync_on_upload } = req.body ?? {};
+  const { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes } = req.body ?? {};
   // Whitelist sync_mode values
   if (sync_mode !== undefined && !["replace", "append"].includes(sync_mode)) {
     res.status(400).json({ error: "sync_mode harus 'replace' atau 'append'" }); return;
   }
+  // Whitelist cron_interval_minutes values
+  const VALID_INTERVALS = [15, 60, 360, 1440];
+  if (cron_interval_minutes !== undefined && !VALID_INTERVALS.includes(Number(cron_interval_minutes))) {
+    res.status(400).json({ error: "cron_interval_minutes harus salah satu dari: 15, 60, 360, 1440" }); return;
+  }
   try {
+    const intervalMinutes = cron_interval_minutes !== undefined ? Number(cron_interval_minutes) : 60;
+    const cronOn = cron_enabled !== undefined ? Boolean(cron_enabled) : false;
+    // Recalculate next_sync_at when cron is being enabled or interval changes
+    const nextSyncExpr = cronOn
+      ? `NOW() + (${intervalMinutes} * INTERVAL '1 minute')`
+      : "NULL";
     await pool.query(
       `UPDATE table_sync_config
-       SET enabled=$1, sync_mode=$2, auto_sync_on_upload=$3, updated_at=NOW()
-       WHERE table_name=$4`,
+       SET enabled=$1, sync_mode=$2, auto_sync_on_upload=$3,
+           cron_enabled=$4, cron_interval_minutes=$5,
+           next_sync_at=${nextSyncExpr},
+           updated_at=NOW()
+       WHERE table_name=$6`,
       [
         enabled             !== undefined ? Boolean(enabled)             : true,
         sync_mode           !== undefined ? sync_mode                    : "replace",
         auto_sync_on_upload !== undefined ? Boolean(auto_sync_on_upload) : true,
+        cronOn,
+        intervalMinutes,
         tbl,
       ]
     );
     await logActivity({
       req, action: "UPDATE_FOLDER_CONFIG", category: "database",
       entityType: "table", entityName: tbl,
-      details: { enabled, sync_mode, auto_sync_on_upload },
+      details: { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes },
     });
     res.json({ ok: true });
   } catch (err: any) {

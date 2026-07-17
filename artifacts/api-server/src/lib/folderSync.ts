@@ -84,6 +84,73 @@ export async function initFolderSync(): Promise<void> {
       updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  // Add scheduled-sync columns if they don't exist yet (safe to re-run)
+  await pool.query(`
+    ALTER TABLE table_sync_config
+      ADD COLUMN IF NOT EXISTS cron_enabled          BOOLEAN  NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS cron_interval_minutes INTEGER  NOT NULL DEFAULT 60,
+      ADD COLUMN IF NOT EXISTS next_sync_at          TIMESTAMPTZ
+  `);
+}
+
+/**
+ * Start the in-process scheduled-sync ticker.
+ * Checks every 60 s whether any folder is due for a scheduled sync.
+ * Returns a cleanup function that stops the ticker.
+ *
+ * Concurrency safety:
+ *   1. `isRunning` guard prevents re-entrant ticks (single-flight).
+ *   2. Due rows are claimed atomically with a single UPDATE…RETURNING before
+ *      any sync work begins, so a second concurrent tick (if the guard were
+ *      somehow bypassed) would find no claimable rows.
+ */
+export function startScheduler(
+  onSync?: (tableName: string, result: Awaited<ReturnType<typeof syncTableFromFolder>>) => Promise<void>
+): () => void {
+  let isRunning = false;
+
+  async function tick() {
+    if (isRunning) return;          // single-flight guard
+    isRunning = true;
+    try {
+      // Atomically claim all due rows in one statement — no second tick can
+      // claim the same rows because next_sync_at is already advanced.
+      const claimed = await pool.query<{
+        table_name: string;
+        sync_mode: string;
+      }>(
+        `UPDATE table_sync_config
+         SET next_sync_at = NOW() + (cron_interval_minutes * INTERVAL '1 minute'),
+             updated_at   = NOW()
+         WHERE enabled            = true
+           AND cron_enabled       = true
+           AND cron_interval_minutes > 0
+           AND (next_sync_at IS NULL OR next_sync_at <= NOW())
+         RETURNING table_name, sync_mode`
+      );
+
+      for (const row of claimed.rows) {
+        const mode = (row.sync_mode as "replace" | "append") ?? "replace";
+        const result = await syncTableFromFolder(row.table_name, mode);
+        if (onSync) {
+          try {
+            await onSync(row.table_name, result);
+          } catch {
+            // Never let logging failure abort remaining syncs
+          }
+        }
+      }
+    } catch {
+      // Scheduler errors must never crash the server
+    } finally {
+      isRunning = false;
+    }
+  }
+
+  const handle = setInterval(() => { void tick(); }, 60_000);
+  // Also fire immediately so a newly enabled schedule doesn't wait a full minute
+  void tick();
+  return () => clearInterval(handle);
 }
 
 const qi = (n: string) => `"${n.replace(/"/g, '""')}"`;

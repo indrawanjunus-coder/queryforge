@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   FolderOpen, FolderPlus, Upload, Trash2, RefreshCcw, Loader2,
   ChevronDown, ChevronRight, FileSpreadsheet, FileText, Settings2,
-  CheckCircle, AlertTriangle, Play, X, Clock, Database,
+  CheckCircle, AlertTriangle, Play, X, Clock, Database, CalendarClock,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -15,6 +15,9 @@ interface FolderConfig {
   enabled: boolean;
   sync_mode: 'replace' | 'append';
   auto_sync_on_upload: boolean;
+  cron_enabled: boolean;
+  cron_interval_minutes: number;
+  next_sync_at: string | null;
   last_synced_at: string | null;
   last_file: string | null;
   last_row_count: number | null;
@@ -133,9 +136,11 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
   const [uploading, setUploading]   = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const [cfg, setCfg] = useState({
-    enabled:             folder.enabled,
-    sync_mode:           folder.sync_mode,
-    auto_sync_on_upload: folder.auto_sync_on_upload,
+    enabled:               folder.enabled,
+    sync_mode:             folder.sync_mode,
+    auto_sync_on_upload:   folder.auto_sync_on_upload,
+    cron_enabled:          folder.cron_enabled,
+    cron_interval_minutes: folder.cron_interval_minutes,
   });
   const [savingCfg, setSavingCfg] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -248,6 +253,12 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
                   Auto-sync
                 </span>
               )}
+              {folder.cron_enabled && folder.enabled && (
+                <span className="text-[10px] bg-violet-100 text-violet-700 px-1.5 py-0.5 rounded font-semibold flex items-center gap-0.5">
+                  <CalendarClock size={9} />
+                  Terjadwal
+                </span>
+              )}
             </div>
             <div className="text-xs text-muted-foreground mt-0.5 flex items-center gap-3 flex-wrap">
               <span className="flex items-center gap-1">
@@ -262,6 +273,12 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
               )}
               {!folder.last_synced_at && (
                 <span className="text-amber-600 flex items-center gap-1"><AlertTriangle size={11} /> Belum pernah sync</span>
+              )}
+              {folder.cron_enabled && folder.next_sync_at && (
+                <span className="flex items-center gap-1 text-violet-600 font-medium">
+                  <CalendarClock size={11} />
+                  Sync berikutnya: {fmtDate(folder.next_sync_at)}
+                </span>
               )}
             </div>
           </div>
@@ -332,6 +349,58 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
                 <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${cfg.auto_sync_on_upload ? 'left-5' : 'left-0.5'}`} />
               </button>
             </div>
+          </div>
+
+          {/* ── Scheduled sync section ── */}
+          <div className="border border-border rounded-lg overflow-hidden">
+            <div className="flex items-center justify-between gap-3 px-4 py-3 bg-card">
+              <div className="flex items-center gap-2">
+                <CalendarClock size={16} className="text-violet-600 shrink-0" />
+                <div>
+                  <p className="text-sm font-semibold">Jadwal Otomatis</p>
+                  <p className="text-xs text-muted-foreground">Jalankan sync secara berkala sesuai interval waktu</p>
+                </div>
+              </div>
+              <button onClick={() => setCfg(p => ({ ...p, cron_enabled: !p.cron_enabled }))}
+                className={`w-10 h-5 rounded-full transition-colors relative shrink-0 ${cfg.cron_enabled ? 'bg-violet-500' : 'bg-muted-foreground/30'}`}>
+                <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${cfg.cron_enabled ? 'left-5' : 'left-0.5'}`} />
+              </button>
+            </div>
+            {cfg.cron_enabled && (
+              <div className="px-4 py-3 border-t border-border bg-violet-50/30">
+                <p className="text-xs font-semibold text-muted-foreground mb-2">Interval Sync</p>
+                <div className="flex gap-2 flex-wrap">
+                  {([
+                    { value: 15,   label: '15 Menit' },
+                    { value: 60,   label: '1 Jam' },
+                    { value: 360,  label: '6 Jam' },
+                    { value: 1440, label: '1 Hari' },
+                  ] as const).map(({ value, label }) => (
+                    <button
+                      key={value}
+                      onClick={() => setCfg(p => ({ ...p, cron_interval_minutes: value }))}
+                      className={`px-3 py-1.5 text-xs rounded-md border font-semibold transition-colors ${
+                        cfg.cron_interval_minutes === value
+                          ? 'bg-violet-100 border-violet-300 text-violet-700'
+                          : 'border-border text-muted-foreground hover:bg-muted'
+                      }`}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[10px] text-muted-foreground mt-2">
+                  Sync dijadwalkan setiap {
+                    cfg.cron_interval_minutes < 60
+                      ? `${cfg.cron_interval_minutes} menit`
+                      : cfg.cron_interval_minutes === 60
+                        ? '1 jam'
+                        : cfg.cron_interval_minutes === 360
+                          ? '6 jam'
+                          : '1 hari'
+                  }. Perubahan berlaku setelah disimpan.
+                </p>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center justify-between pt-1">
