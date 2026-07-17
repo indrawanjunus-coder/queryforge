@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useListDbTables } from '@workspace/api-client-react';
 import {
   Database, Plus, Trash2, ChevronDown, ChevronRight, Upload,
   Loader2, AlertTriangle, X, Table as TableIcon, GitBranch, RefreshCcw,
@@ -12,7 +11,8 @@ const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
 const SYSTEM_TABLES = ['users','roles','reports','report_runs','report_assignments'];
 const PG_TYPES = ['text','integer','bigint','numeric','boolean','date','timestamp','jsonb'];
 
-interface Column  { column_name: string; data_type: string; is_nullable: string; }
+// Shape returned by GET /api/db/tables/:name/columns
+interface Column  { columnName: string; dataType: string; isNullable: boolean; isPrimaryKey: boolean; isForeignKey: boolean; }
 interface SchemaCol { name: string; type: string; nullable: boolean; isPk: boolean; }
 interface SchemaTable { name: string; columns: SchemaCol[]; }
 interface Relation { from_table: string; from_column: string; to_table: string; to_column: string; }
@@ -47,7 +47,15 @@ function tc(t: string) { return typeColor[t] ?? 'bg-gray-100 text-gray-700'; }
 /* ════════════════════════════════════════════════════════════════════════════ */
 export default function DbAdmin() {
   const { user } = useAuth();
-  const { data: tables, refetch: refetchTables } = useListDbTables();
+  const [tables, setTables] = useState<{ tableName: string; rowCount: number | null }[]>([]);
+
+  const loadTables = async () => {
+    try {
+      const r = await fetch(`${BASE}/api/db/tables`, { credentials: 'include' });
+      if (r.ok) setTables(await r.json());
+    } catch { /* ignore */ }
+  };
+  const refetchTables = () => { loadTables(); };
 
   const [tab, setTab]             = useState<'list'|'erd'>('list');
   const [schema, setSchema]       = useState<Schema | null>(null);
@@ -89,6 +97,7 @@ export default function DbAdmin() {
     }
   };
 
+  useEffect(() => { loadTables(); }, []);
   useEffect(() => { if (tab === 'erd' && !schema) loadSchema(); }, [tab]);
 
   if (user?.role !== 'Admin') return (
@@ -160,7 +169,7 @@ export default function DbAdmin() {
     try {
       await apiDelete(`/tables/${tbl}/columns/${col}`);
       toast.success(`Kolom "${col}" dihapus`);
-      setTableCols(p => ({ ...p, [tbl]: p[tbl].filter(c => c.column_name !== col) }));
+      setTableCols(p => ({ ...p, [tbl]: p[tbl].filter(c => c.columnName !== col) }));
       setSchema(null);
     } catch (e: any) { toast.error(e.message); }
   };
@@ -252,8 +261,8 @@ export default function DbAdmin() {
       {/* ══ Table List Tab ════════════════════════════════════════════════ */}
       {tab === 'list' && (
         <div className="flex-1 overflow-y-auto px-8 py-4 space-y-3">
-          {tables?.map((tbl: any) => {
-            const name     = tbl.table_name || tbl;
+          {tables?.map((tbl) => {
+            const name     = tbl.tableName;
             const isSystem = SYSTEM_TABLES.includes(name);
             const open     = !!expanded[name];
             const cols: Column[] = tableColumns[name] || [];
@@ -312,17 +321,23 @@ export default function DbAdmin() {
                         </thead>
                         <tbody className="divide-y divide-border">
                           {cols.map(col => (
-                            <tr key={col.column_name} className="hover:bg-muted/30 transition-colors">
-                              <td className="px-5 py-2.5 font-mono font-semibold text-foreground">{col.column_name}</td>
-                              <td className="px-5 py-2.5">
-                                <span className={`text-xs px-2 py-0.5 rounded font-medium ${tc(col.data_type)}`}>
-                                  {col.data_type}
+                            <tr key={col.columnName} className="hover:bg-muted/30 transition-colors">
+                              <td className="px-5 py-2.5 font-mono font-semibold text-foreground">
+                                <span className="flex items-center gap-1">
+                                  {col.isPrimaryKey && <span title="Primary Key" className="text-amber-500 text-[10px] font-black">PK</span>}
+                                  {col.isForeignKey && <span title="Foreign Key" className="text-blue-500 text-[10px] font-black">FK</span>}
+                                  {col.columnName}
                                 </span>
                               </td>
-                              <td className="px-5 py-2.5 text-muted-foreground text-xs">{col.is_nullable === 'YES' ? 'Ya' : 'Tidak'}</td>
+                              <td className="px-5 py-2.5">
+                                <span className={`text-xs px-2 py-0.5 rounded font-medium ${tc(col.dataType)}`}>
+                                  {col.dataType}
+                                </span>
+                              </td>
+                              <td className="px-5 py-2.5 text-muted-foreground text-xs">{col.isNullable ? 'Ya' : 'Tidak'}</td>
                               {!isSystem && (
                                 <td className="px-5 py-2.5 text-right">
-                                  <button onClick={() => handleDropColumn(name, col.column_name)}
+                                  <button onClick={() => handleDropColumn(name, col.columnName)}
                                     className="text-destructive/60 hover:text-destructive p-1 rounded hover:bg-destructive/10 transition-colors">
                                     <Trash2 size={13} />
                                   </button>

@@ -6,7 +6,7 @@ const router = Router();
 const EXCLUDED_SCHEMAS = ["information_schema", "pg_catalog", "pg_toast"];
 const EXCLUDED_TABLES = ["drizzle", "__drizzle_migrations"];
 
-router.get("/db/tables", async (req, res): Promise<void> => {
+router.get("/tables", async (req, res): Promise<void> => {
   const client = await pool.connect();
   try {
     const result = await client.query<{
@@ -47,7 +47,7 @@ router.get("/db/tables", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/db/tables/:tableName/columns", async (req, res): Promise<void> => {
+router.get("/tables/:tableName/columns", async (req, res): Promise<void> => {
   const rawTableName = Array.isArray(req.params.tableName)
     ? req.params.tableName[0]
     : req.params.tableName;
