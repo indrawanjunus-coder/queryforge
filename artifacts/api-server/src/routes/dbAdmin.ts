@@ -130,38 +130,65 @@ router.get("/tables/:tableName/exists", requireAuth, adminOnly, async (req, res)
 });
 
 // ─── GET /db-admin/tables/:name/data ─ view table rows ──────────────────────
+// Query params:
+//   limit       – max rows to return (0 = no limit, capped at 100 000)
+//   filter_col  – column to filter on
+//   filter_op   – = | != | > | < | >= | <= | LIKE | date-range
+//   filter_val  – value for single-value operators
+//   date_from   – YYYY-MM-DD  (when filter_op=date-range)
+//   date_to     – YYYY-MM-DD  (when filter_op=date-range)
 router.get("/tables/:name/data", requireAuth, adminOnly, async (req, res) => {
   const name = str(req.params.name);
   try {
     assertIdent(name, "table name");
 
-    const limit   = Math.min(Math.max(Number(req.query.limit)  || 1000, 1), 10000);
-    const offset  = Math.max(Number(req.query.offset) || 0, 0);
-    const dateCol = typeof req.query.date_col  === "string" ? req.query.date_col  : "";
-    const dateFrom = typeof req.query.date_from === "string" ? req.query.date_from : "";
-    const dateTo   = typeof req.query.date_to   === "string" ? req.query.date_to   : "";
+    const rawLimit  = Number(req.query.limit ?? 1000);
+    // 0 means "all" → use a safe cap; otherwise clamp 1-100 000
+    const fetchLimit = rawLimit === 0 ? 100_000 : Math.min(Math.max(rawLimit, 1), 100_000);
+    const noLimit    = rawLimit === 0;
+
+    const filterCol = typeof req.query.filter_col === "string" ? req.query.filter_col.trim() : "";
+    const filterOp  = typeof req.query.filter_op  === "string" ? req.query.filter_op.trim()  : "";
+    const filterVal = typeof req.query.filter_val === "string" ? req.query.filter_val        : "";
+    const dateFrom  = typeof req.query.date_from  === "string" ? req.query.date_from.trim()  : "";
+    const dateTo    = typeof req.query.date_to    === "string" ? req.query.date_to.trim()    : "";
+
+    const ALLOWED_OPS = new Set(["=", "!=", ">", "<", ">=", "<=", "LIKE"]);
 
     const conditions: string[] = [];
     const params: any[]        = [];
-    let p = 1;
+    let   p = 1;
 
-    if (dateCol && VALID_IDENT.test(dateCol)) {
-      if (dateFrom) { conditions.push(`${qi(dateCol)} >= ${p++}`); params.push(dateFrom); }
-      if (dateTo)   { conditions.push(`${qi(dateCol)} <= ${p++}`); params.push(dateTo); }
+    if (filterCol && VALID_IDENT.test(filterCol)) {
+      const col = qi(filterCol);
+      if (filterOp === "date-range") {
+        // cast to date to avoid type mismatch when column is timestamp
+        if (dateFrom) { conditions.push(`${col}::date >= ${p++}::date`); params.push(dateFrom); }
+        if (dateTo)   { conditions.push(`${col}::date <= ${p++}::date`); params.push(dateTo);   }
+      } else if (ALLOWED_OPS.has(filterOp) && filterVal !== "") {
+        if (filterOp === "LIKE") {
+          conditions.push(`${col}::text ILIKE ${p++}`);
+          params.push(`%${filterVal}%`);
+        } else {
+          conditions.push(`${col}::text ${filterOp} ${p++}::text`);
+          params.push(filterVal);
+        }
+      }
     }
 
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
 
-    // total count (with same filters)
+    // total matching rows
     const countRes = await pool.query(
       `SELECT COUNT(*) AS total FROM ${qi(name)} ${where}`,
       params
     );
     const total = parseInt(countRes.rows[0].total, 10);
 
-    // paginated data — limit/offset already validated as integers, safe to inline
+    // data rows — limit/fetchLimit are validated integers, safe to inline
+    const limitClause = noLimit ? "" : `LIMIT ${fetchLimit}`;
     const dataRes = await pool.query(
-      `SELECT * FROM ${qi(name)} ${where} LIMIT ${limit} OFFSET ${offset}`,
+      `SELECT * FROM ${qi(name)} ${where} ${limitClause}`,
       params
     );
 
@@ -169,8 +196,7 @@ router.get("/tables/:name/data", requireAuth, adminOnly, async (req, res) => {
       columns: dataRes.fields.map((f: any) => f.name),
       rows:    dataRes.rows,
       total,
-      limit,
-      offset,
+      fetched: dataRes.rows.length,
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
