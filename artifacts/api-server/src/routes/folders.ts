@@ -215,13 +215,15 @@ router.post("/:tableName/upload", requireAuth, adminOnly,
         const mode = (cfgRow.rows[0].sync_mode as "replace" | "append") ?? "replace";
         const syncResult = await syncTableFromFolder(tbl, mode, cfgRow.rows[0].folder_path);
         autoSync = syncResult;
-        if (syncResult.ok) {
-          await logActivity({
-            req, action: "SYNC_TABLE", category: "database",
-            entityType: "table", entityName: tbl,
-            details: { file: syncResult.file, inserted: syncResult.inserted, mode, trigger: "auto" },
-          });
-        }
+        // Always log auto-sync attempts — success and failure
+        await logActivity({
+          req, action: syncResult.ok ? "SYNC_TABLE" : "SYNC_TABLE_FAILED", category: "database",
+          entityType: "table", entityName: tbl,
+          details: {
+            file: syncResult.file, inserted: syncResult.inserted, mode, trigger: "auto",
+            ...(syncResult.ok ? {} : { error: syncResult.error }),
+          },
+        });
         if (cfgRow.rows[0]?.notify_on_sync) {
           void sendSyncNotification({
             tableName: tbl, ok: syncResult.ok,
@@ -406,13 +408,15 @@ router.post("/:tableName/sync", requireAuth, adminOnly, async (req, res) => {
     const mode   = (cfgRow.rows[0].sync_mode as "replace" | "append") ?? "replace";
     const result = await syncTableFromFolder(tbl, mode, cfgRow.rows[0].folder_path);
 
-    if (result.ok) {
-      await logActivity({
-        req, action: "SYNC_TABLE", category: "database",
-        entityType: "table", entityName: tbl,
-        details: { file: result.file, inserted: result.inserted, mode, trigger: "manual" },
-      });
-    }
+    // Always log sync attempts — success and failure
+    await logActivity({
+      req, action: result.ok ? "SYNC_TABLE" : "SYNC_TABLE_FAILED", category: "database",
+      entityType: "table", entityName: tbl,
+      details: {
+        file: result.file, inserted: result.inserted, mode, trigger: "manual",
+        ...(result.ok ? {} : { error: result.error }),
+      },
+    });
 
     if (cfgRow.rows[0]?.notify_on_sync) {
       void sendSyncNotification({
