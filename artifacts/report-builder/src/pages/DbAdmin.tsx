@@ -2,10 +2,12 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   Database, Plus, Trash2, ChevronDown, ChevronRight, Upload,
   Loader2, AlertTriangle, X, Table as TableIcon, GitBranch, RefreshCcw,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '../context/AuthContext';
 import { SchemaERD } from '../components/SchemaERD';
+import { ImportFileModal } from '../components/ImportFileModal';
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
 const SYSTEM_TABLES = [
@@ -82,10 +84,13 @@ export default function DbAdmin() {
   const [addColNullable, setAddColNullable] = useState(true);
   const [addingCol, setAddingCol]         = useState(false);
 
-  // CSV
+  // CSV (import into existing table)
   const [importTable, setImportTable] = useState<string|null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [importing, setImporting]     = useState(false);
+
+  // Import file as new table
+  const [showImportFile, setShowImportFile] = useState(false);
 
   /* ── load schema for ERD ─────────────────────────────────────────────── */
   const loadSchema = async () => {
@@ -211,10 +216,16 @@ export default function DbAdmin() {
           </p>
         </div>
         {tab === 'list' && (
-          <button onClick={() => setShowCreate(true)}
-            className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2.5 rounded-lg font-semibold text-sm shadow hover:bg-primary/90 transition-all">
-            <Plus size={16} /> Buat Tabel
-          </button>
+          <div className="flex items-center gap-2">
+            <button onClick={() => setShowImportFile(true)}
+              className="flex items-center gap-2 border border-border px-4 py-2 rounded-lg text-sm font-medium hover:bg-muted transition-colors">
+              <FileSpreadsheet size={15} /> Import dari File
+            </button>
+            <button onClick={() => setShowCreate(true)}
+              className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2.5 rounded-lg font-semibold text-sm shadow hover:bg-primary/90 transition-all">
+              <Plus size={16} /> Buat Tabel
+            </button>
+          </div>
         )}
         {tab === 'erd' && (
           <button onClick={() => { setSchema(null); loadSchema(); }}
@@ -371,6 +382,19 @@ export default function DbAdmin() {
             );
           })}
         </div>
+      )}
+
+      {/* ─── Import File as New Table Modal ──────────────────────────── */}
+      {showImportFile && (
+        <ImportFileModal
+          onClose={() => setShowImportFile(false)}
+          onSuccess={(tblName, rows) => {
+            setShowImportFile(false);
+            toast.success(`Tabel "${tblName}" dibuat dengan ${rows.toLocaleString()} baris`);
+            refetchTables();
+            setSchema(null);
+          }}
+        />
       )}
 
       {/* ─── hidden CSV input ─────────────────────────────────────────── */}
