@@ -568,4 +568,44 @@ router.post("/tables/:tableName/import-csv", requireAuth, adminOnly,
   }
 );
 
+// ─── POST /db-admin/tables/:tableName/rows ── insert one row ────────────────
+router.post("/tables/:tableName/rows", requireAuth, adminOnly, async (req, res) => {
+  const tbl = str(req.params.tableName);
+  try {
+    assertIdent(tbl, "table name");
+    const values: Record<string, any> = req.body?.values ?? {};
+    const keys = Object.keys(values).filter(k => VALID_IDENT.test(k));
+    if (keys.length === 0) { res.status(400).json({ error: "Tidak ada kolom yang dikirim" }); return; }
+    const colList = keys.map(qi).join(", ");
+    const phList  = keys.map((_, i) => '$' + (i + 1)).join(", ");
+    const params  = keys.map(k => (values[k] === "" ? null : values[k]));
+    const result  = await pool.query(
+      `INSERT INTO ${qi(tbl)} (${colList}) VALUES (${phList}) RETURNING *`,
+      params
+    );
+    await logActivity({ req, action: "INSERT_ROW", category: "database",
+      entityType: "table", entityName: tbl, details: { row: result.rows[0] } });
+    res.json({ ok: true, row: result.rows[0] });
+  } catch (err: any) { res.status(400).json({ error: err.message }); }
+});
+
+// ─── DELETE /db-admin/tables/:tableName/rows/:pkVal ── delete one row ────────
+// Query param:  pk_col  (default: "id")
+router.delete("/tables/:tableName/rows/:pkVal", requireAuth, adminOnly, async (req, res) => {
+  const tbl   = str(req.params.tableName);
+  const pkVal = req.params.pkVal;
+  const pkCol = typeof req.query.pk_col === "string" && req.query.pk_col ? req.query.pk_col : "id";
+  try {
+    assertIdent(tbl, "table name");
+    assertIdent(pkCol, "pk_col");
+    const result = await pool.query(
+      `DELETE FROM ${qi(tbl)} WHERE ${qi(pkCol)} = $1`, [pkVal]
+    );
+    if ((result.rowCount ?? 0) === 0) { res.status(404).json({ error: "Baris tidak ditemukan" }); return; }
+    await logActivity({ req, action: "DELETE_ROW", category: "database",
+      entityType: "table", entityName: tbl, details: { pkCol, pkVal } });
+    res.json({ ok: true, deleted: result.rowCount });
+  } catch (err: any) { res.status(400).json({ error: err.message }); }
+});
+
 export default router;
