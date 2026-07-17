@@ -68,9 +68,28 @@ export function parseFileBuffer(
   }
 
   if (rawRows.length < 2) return { headers: [], rows: [] };
-  const headers = rawRows[0].map(h => String(h ?? "").trim()).filter(Boolean);
+
+  // Build header list keeping track of each header's original column index so
+  // that (a) empty leading/middle columns don't shift data and (b) duplicate
+  // names are disambiguated with a "(2)", "(3)" suffix for independent mapping.
+  const rawHdrs = rawRows[0].map((h, i) => ({
+    // Give unnamed columns a stable placeholder "(col N)" so they can be mapped
+    name: String(h ?? "").trim() || `(col ${i + 1})`,
+    origIdx: i,
+  }));
+  const seen = new Map<string, number>();
+  const annotated = rawHdrs.map(({ name, origIdx }) => {
+    const count = (seen.get(name) ?? 0) + 1;
+    seen.set(name, count);
+    return { col: count === 1 ? name : `${name} (${count})`, origIdx };
+  });
+
+  const headers = annotated.map(a => a.col);
   const rows    = rawRows.slice(1).map(r =>
-    headers.map((_, i) => { const v = String(r[i] ?? "").trim(); return v === "" ? null : v; })
+    annotated.map(({ origIdx }) => {
+      const v = String(r[origIdx] ?? "").trim();
+      return v === "" ? null : v;
+    })
   );
   return { headers, rows };
 }
@@ -130,6 +149,19 @@ export async function initFolderSync(): Promise<void> {
     ALTER TABLE table_sync_config
       ADD COLUMN IF NOT EXISTS column_mapping JSONB DEFAULT '[]'::jsonb
   `);
+  // Widen / relax constraints for pemasukan_bahan_baku SAP export format
+  await pool.query(`
+    ALTER TABLE IF EXISTS pemasukan_bahan_baku
+      ALTER COLUMN jenis_dokumen_brg TYPE VARCHAR(100)
+  `).catch(() => {});
+  // SAP exports "?" for missing PIB date / item type — those columns must be nullable
+  await pool.query(`
+    ALTER TABLE IF EXISTS pemasukan_bahan_baku
+      ALTER COLUMN nomor_pib         DROP NOT NULL,
+      ALTER COLUMN tanggal_pib       DROP NOT NULL,
+      ALTER COLUMN jenis_dokumen_brg DROP NOT NULL,
+      ALTER COLUMN seri_barang       DROP NOT NULL
+  `).catch(() => {});
 }
 
 /** Delay helper used by the startup stagger */
@@ -291,13 +323,17 @@ export async function syncTableFromFolder(
   const mappedHeaders = headers.map(h => mappingMap.get(h) ?? h);
 
   // Match mapped headers against actual table columns (excluding id)
-  const colRes = await pool.query<{ column_name: string }>(
-    `SELECT column_name FROM information_schema.columns
+  const colRes = await pool.query<{ column_name: string; data_type: string }>(
+    `SELECT column_name, data_type FROM information_schema.columns
      WHERE table_schema='public' AND table_name=$1 AND column_name<>'id'
      ORDER BY ordinal_position`,
     [tableName]
   );
   const validCols   = new Set(colRes.rows.map(r => r.column_name));
+  // Track which matched columns need value sanitisation
+  const numericTypes = new Set(["integer","bigint","smallint","numeric","decimal","real","double precision","money"]);
+  const dateTypes    = new Set(["date","timestamp without time zone","timestamp with time zone","timestamp"]);
+  const colTypeMap  = new Map(colRes.rows.map(r => [r.column_name, r.data_type]));
   const matchedCols = mappedHeaders.filter(h => validCols.has(h));
   const headerIdx   = matchedCols.map(c => mappedHeaders.indexOf(c));
 
@@ -325,7 +361,28 @@ export async function syncTableFromFolder(
       const params: (string | null)[] = [];
       let p = 1;
       for (const row of chunk) {
-        const ph = headerIdx.map(idx => { params.push(row[idx]); return `$${p++}`; });
+        const ph = headerIdx.map((idx, colPos) => {
+          let val = row[idx];
+          const colType = colTypeMap.get(matchedCols[colPos]) ?? "";
+          // Strip thousand-separator commas from numeric columns (e.g. "31,950" → "31950")
+          if (val !== null && numericTypes.has(colType)) {
+            val = val.replace(/,(?=\d)/g, "");
+          }
+          // Normalise SAP-style timestamps to ISO date for date columns
+          // e.g. "Sep 19, 2025, 12:00:00.0 AM" → "2025-09-19"
+          // Unparseable values (SAP null placeholder "?", etc.) become NULL.
+          if (val !== null && dateTypes.has(colType)) {
+            const stripped = val.replace(/,\s*\d{1,2}:\d{2}:\d{2}(\.\d+)?\s*(AM|PM)?$/i, "").trim();
+            const d = new Date(stripped);
+            val = isNaN(d.getTime())
+              ? null                              // treat unrecognised values as NULL
+              : colType === "date"
+                ? d.toISOString().slice(0, 10)   // YYYY-MM-DD
+                : d.toISOString();               // full ISO for timestamp
+          }
+          params.push(val);
+          return `$${p++}`;
+        });
         valueParts.push(`(${ph.join(", ")})`);
       }
       if (valueParts.length > 0) {
