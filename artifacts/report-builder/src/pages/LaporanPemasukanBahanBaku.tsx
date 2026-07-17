@@ -304,7 +304,7 @@ export default function LaporanPemasukanBahanBaku() {
                     if (row.tgl_rekam) lastTglRekam = row.tgl_rekam;
                     return (
                       <tr key={row.id} style={{ background: idx % 2 === 0 ? '#fff' : '#f8f8f8' }}>
-                        <td style={{ ...tdS, textAlign: 'center' }}>{row.no}</td>
+                        <td style={{ ...tdS, textAlign: 'center' }}>{idx + 1}</td>
                         <td style={{ ...tdS, textAlign: 'center' }}>{showTgl ? fmtDate(row.tgl_rekam) : ''}</td>
                         <td style={{ ...tdS, textAlign: 'center' }}>{row.jenis_dokumen}</td>
                         <td style={{ ...tdS, textAlign: 'center' }}>{row.nomor_pib}</td>
