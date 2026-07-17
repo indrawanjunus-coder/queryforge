@@ -120,8 +120,7 @@ export function TableDataViewer({ tableName, schemaColumns, onClose }: Props) {
     }
   }, [tableName, schemaColumns, colIsDate]);
 
-  // load on mount
-  useEffect(() => { fetchData(fetchLimit, '', '=', '', '', ''); }, []);
+  // do NOT auto-query on mount — user clicks Terapkan first
 
   const handleApply = () => {
     fetchData(fetchLimit, filterCol, filterOp, filterVal, dateFrom, dateTo);
@@ -296,6 +295,14 @@ export function TableDataViewer({ tableName, schemaColumns, onClose }: Props) {
               <AlertTriangle size={32} />
               <p className="text-sm font-medium">{error}</p>
               <button onClick={handleApply} className="text-xs underline">Coba lagi</button>
+            </div>
+          )}
+
+          {!error && !data && !loading && (
+            <div className="flex flex-col items-center justify-center h-full gap-3 text-muted-foreground select-none">
+              <Database size={48} className="opacity-15" />
+              <p className="text-sm font-semibold">Atur konfigurasi lalu tekan <span className="text-primary">Terapkan</span></p>
+              <p className="text-xs opacity-70">Pilih jumlah baris dan filter (opsional), kemudian muat data.</p>
             </div>
           )}
 

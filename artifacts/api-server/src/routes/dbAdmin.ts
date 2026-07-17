@@ -163,14 +163,15 @@ router.get("/tables/:name/data", requireAuth, adminOnly, async (req, res) => {
       const col = qi(filterCol);
       if (filterOp === "date-range") {
         // cast to date to avoid type mismatch when column is timestamp
-        if (dateFrom) { conditions.push(`${col}::date >= ${p++}::date`); params.push(dateFrom); }
-        if (dateTo)   { conditions.push(`${col}::date <= ${p++}::date`); params.push(dateTo);   }
+        // NOTE: use string concat for $N — template literal strips the leading $
+        if (dateFrom) { conditions.push(col + "::date >= $" + p++ + "::date"); params.push(dateFrom); }
+        if (dateTo)   { conditions.push(col + "::date <= $" + p++ + "::date"); params.push(dateTo);   }
       } else if (ALLOWED_OPS.has(filterOp) && filterVal !== "") {
         if (filterOp === "LIKE") {
-          conditions.push(`${col}::text ILIKE ${p++}`);
-          params.push(`%${filterVal}%`);
+          conditions.push(col + "::text ILIKE $" + p++);
+          params.push("%" + filterVal + "%");
         } else {
-          conditions.push(`${col}::text ${filterOp} ${p++}::text`);
+          conditions.push(col + "::text " + filterOp + " $" + p++ + "::text");
           params.push(filterVal);
         }
       }
