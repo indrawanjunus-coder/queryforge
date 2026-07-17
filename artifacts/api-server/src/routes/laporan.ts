@@ -40,6 +40,20 @@ async function fetchData(date_from?: string, date_to?: string, nomor_pib?: strin
   return { rows, totals: totals.rows[0] };
 }
 
+/* ── GET /laporan/pemasukan-bahan-baku/pib-list ─ distinct PIB numbers ──── */
+router.get("/pemasukan-bahan-baku/pib-list", requireAuth, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT DISTINCT nomor_pib, tanggal_pib
+       FROM pemasukan_bahan_baku
+       ORDER BY tanggal_pib, nomor_pib`
+    );
+    res.json(rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 /* ── GET /laporan/pemasukan-bahan-baku ─ JSON ─────────────────────────────── */
 router.get("/pemasukan-bahan-baku", requireAuth, async (req, res) => {
   try {

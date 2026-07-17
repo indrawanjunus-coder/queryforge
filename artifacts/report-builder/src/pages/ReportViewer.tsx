@@ -73,6 +73,8 @@ export default function ReportViewer() {
 
   useEffect(() => {
     if (reportId && report && !hasRunInitially) {
+      // Skip auto-run for custom laporan types — they handle their own data fetching
+      if ((report.tables as any[])?.[0]?.tableName === CUSTOM_LAPORAN_BB) return;
       setHasRunInitially(true);
       handleRun();
     }
