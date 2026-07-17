@@ -6,6 +6,9 @@ import { format } from 'date-fns';
 import { ExportButtons } from '../components/ExportButtons';
 import { AssignReportModal } from '../components/AssignReportModal';
 import { useAuth, canAssign } from '../context/AuthContext';
+import LaporanPemasukanBahanBaku from './LaporanPemasukanBahanBaku';
+
+const CUSTOM_LAPORAN_BB = '__laporan_pemasukan_bahan_baku';
 
 const MONTHS = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
 
@@ -96,6 +99,11 @@ export default function ReportViewer() {
       <Link href="/reports" className="mt-4 text-primary hover:underline">Kembali ke Reports</Link>
     </div>
   );
+
+  // Custom laporan: delegate entirely to the dedicated component
+  if ((report.tables as any[])?.[0]?.tableName === CUSTOM_LAPORAN_BB) {
+    return <LaporanPemasukanBahanBaku />;
+  }
 
   // All date-type fields from the selected tables for the filter picker
   const allFields = ((report.fields as any[]) || []);

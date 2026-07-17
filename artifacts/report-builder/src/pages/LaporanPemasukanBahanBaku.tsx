@@ -1,7 +1,9 @@
 import React, { useState, useRef, useCallback } from 'react';
 import { Link } from 'wouter';
-import { ArrowLeft, Printer, RefreshCcw, AlertTriangle } from 'lucide-react';
+import { ArrowLeft, Printer, RefreshCcw, AlertTriangle, FileDown } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
+
+const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 /* ─── types ─────────────────────────────────────── */
 interface PemasukanRow {
@@ -53,9 +55,8 @@ const fmtDate = (v: string | null) => {
 export default function LaporanPemasukanBahanBaku() {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo,   setDateTo]   = useState('');
-  const printRef = useRef<HTMLDivElement>(null);
+  const [xlsLoading, setXlsLoading] = useState(false);
 
-  /* build query string */
   const params = new URLSearchParams();
   if (dateFrom) params.set('date_from', dateFrom);
   if (dateTo)   params.set('date_to',   dateTo);
@@ -74,15 +75,35 @@ export default function LaporanPemasukanBahanBaku() {
 
   const handlePrint = useCallback(() => window.print(), []);
 
+  const handleExcel = useCallback(async () => {
+    setXlsLoading(true);
+    try {
+      const res = await fetch(
+        `/api/laporan/pemasukan-bahan-baku/excel?${params}`,
+        { credentials: 'include' }
+      );
+      if (!res.ok) throw new Error(await res.text());
+      const blob = await res.blob();
+      const url  = URL.createObjectURL(blob);
+      const a    = document.createElement('a');
+      a.href     = url;
+      a.download = 'Laporan_Pemasukan_BB.xlsx';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      alert('Gagal export Excel');
+    } finally {
+      setXlsLoading(false);
+    }
+  }, [params.toString()]);
+
   const rows   = data?.rows   ?? [];
   const totals = data?.totals;
 
-  /* carry-forward tgl_rekam */
   let lastTglRekam: string | null = null;
 
   return (
     <div className="flex h-screen bg-background overflow-hidden font-sans">
-      {/* ── screen-only side bar ── */}
       <style>{`
         @media print {
           body * { visibility: hidden !important; }
@@ -95,14 +116,13 @@ export default function LaporanPemasukanBahanBaku() {
       <div className="flex-1 flex flex-col min-w-0">
         {/* ── toolbar (screen only) ── */}
         <header className="h-14 border-b border-border bg-card px-6 flex items-center gap-3 shrink-0 shadow-sm print:hidden">
-          <Link href="/" className="text-muted-foreground hover:text-foreground transition-colors">
+          <Link href="/reports" className="text-muted-foreground hover:text-foreground transition-colors">
             <ArrowLeft size={18} />
           </Link>
           <h1 className="text-base font-bold text-foreground flex-1">
             Laporan Pemasukan Bahan Baku
           </h1>
 
-          {/* date filters */}
           <label className="text-sm text-muted-foreground">Dari</label>
           <input
             type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)}
@@ -118,6 +138,16 @@ export default function LaporanPemasukanBahanBaku() {
             className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-border text-sm hover:bg-accent transition-colors"
           >
             <RefreshCcw size={14} /> Muat
+          </button>
+          <button
+            onClick={handleExcel}
+            disabled={xlsLoading || rows.length === 0}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-border text-sm hover:bg-accent transition-colors disabled:opacity-50"
+          >
+            {xlsLoading
+              ? <RefreshCcw size={14} className="animate-spin" />
+              : <FileDown size={14} />}
+            Excel
           </button>
           <button
             onClick={handlePrint}
@@ -142,20 +172,27 @@ export default function LaporanPemasukanBahanBaku() {
           )}
 
           {!isLoading && !isError && (
-            /* ── PRINT AREA ── */
-            <div id="print-area" ref={printRef}
+            <div id="print-area"
               style={{ fontFamily: 'Arial, sans-serif', fontSize: '7.5px', color: '#000', background: '#fff' }}
             >
               {/* ── LETTERHEAD ── */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 4 }}>
-                {/* left */}
-                <div style={{ textAlign: 'left', lineHeight: 1.4 }}>
-                  <div style={{ fontWeight: 'bold' }}>PT. Arena Agro Andalan</div>
-                  <div style={{ fontWeight: 'bold' }}>HEAD OFFICE</div>
-                  <div>RP. SOEROSO NO. 32</div>
-                  <div>RT. 010 RW. 005</div>
-                  <div>CIKINI - MENTENG</div>
-                  <div>Indonesia 10330</div>
+                {/* left – logo + address */}
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                  <img
+                    src={`${BASE}/arena-logo.png`}
+                    alt="Arena Logo"
+                    style={{ height: 52, width: 'auto', objectFit: 'contain', flexShrink: 0 }}
+                    onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }}
+                  />
+                  <div style={{ lineHeight: 1.4 }}>
+                    <div style={{ fontWeight: 'bold' }}>PT. Arena Agro Andalan</div>
+                    <div style={{ fontWeight: 'bold' }}>HEAD OFFICE</div>
+                    <div>RP. SOEROSO NO. 32</div>
+                    <div>RT. 010 RW. 005</div>
+                    <div>CIKINI - MENTENG</div>
+                    <div>Indonesia 10330</div>
+                  </div>
                 </div>
                 {/* center */}
                 <div style={{ textAlign: 'center', flex: 1, lineHeight: 1.6 }}>
@@ -179,7 +216,6 @@ export default function LaporanPemasukanBahanBaku() {
                 fontSize: '6.5px', tableLayout: 'auto',
               }}>
                 <colgroup>
-                  {/* No | Tgl Rekam | Jenis Dok | Nomor PIB | Tgl PIB | Kode HS | Seri | Jenis Brg | Nomor GRPO | Tgl GRPO | Kode BB | Deskripsi | Nama Uraian | Nama Barang | Satuan | Jumlah | MU IDR | Nilai IDR | MU USD | Nilai USD | Total IDR | Total USD | Gudang | Penerima | Negara */}
                   <col style={{ width: '1.5%' }} />
                   <col style={{ width: '4.5%' }} />
                   <col style={{ width: '4.5%' }} />
@@ -208,7 +244,6 @@ export default function LaporanPemasukanBahanBaku() {
                 </colgroup>
 
                 <thead>
-                  {/* ── Header Row 1 (group labels) ── */}
                   <tr style={{ background: '#ddd' }}>
                     <th rowSpan={3} style={thS}>No.</th>
                     <th rowSpan={3} style={thS}>Tgl<br/>Rekam</th>
@@ -229,28 +264,21 @@ export default function LaporanPemasukanBahanBaku() {
                     <th rowSpan={3} style={thS}>Penerima<br/>Subkontrak</th>
                     <th rowSpan={3} style={thS}>Negara<br/>Asal BB</th>
                   </tr>
-                  {/* ── Header Row 2 (sub-column labels) ── */}
                   <tr style={{ background: '#ddd' }}>
-                    {/* Dokumen Pabean */}
                     <th rowSpan={2} style={thS}>Nomor</th>
                     <th rowSpan={2} style={thS}>Tanggal</th>
                     <th rowSpan={2} style={thS}>Kode<br/>HS</th>
                     <th style={thS}>Nomor</th>
-                    {/* Bukti Penerimaan */}
                     <th rowSpan={2} style={thS}>Jenis<br/>Dokumen</th>
                     <th rowSpan={2} style={thS}>Nomor</th>
                     <th rowSpan={2} style={thS}>Tanggal</th>
-                    {/* IDR */}
                     <th style={thS}>Mata<br/>Uang</th>
                     <th style={thS}>Nilai<br/>Barang</th>
-                    {/* USD */}
                     <th style={thS}>Mata<br/>Uang</th>
                     <th style={thS}>Nilai<br/>Barang</th>
                   </tr>
-                  {/* ── Header Row 3 ── */}
                   <tr style={{ background: '#ddd' }}>
                     <th style={thS}>Seri<br/>Barang</th>
-                    {/* IDR/USD placeholders (colspans above didn't rowspan) */}
                     <th style={thS}>IDR</th>
                     <th style={thS}></th>
                     <th style={thS}>USD</th>
@@ -266,9 +294,7 @@ export default function LaporanPemasukanBahanBaku() {
                     return (
                       <tr key={row.id} style={{ background: isOdd ? '#fff' : '#f8f8f8' }}>
                         <td style={{ ...tdS, textAlign: 'center' }}>{row.no}</td>
-                        <td style={{ ...tdS, textAlign: 'center' }}>
-                          {showTgl ? fmtDate(row.tgl_rekam) : ''}
-                        </td>
+                        <td style={{ ...tdS, textAlign: 'center' }}>{showTgl ? fmtDate(row.tgl_rekam) : ''}</td>
                         <td style={{ ...tdS, textAlign: 'center' }}>{row.jenis_dokumen}</td>
                         <td style={{ ...tdS, textAlign: 'center' }}>{row.nomor_pib}</td>
                         <td style={{ ...tdS, textAlign: 'center' }}>{fmtDate(row.tanggal_pib)}</td>
@@ -277,10 +303,10 @@ export default function LaporanPemasukanBahanBaku() {
                         <td style={{ ...tdS, textAlign: 'center' }}>{row.jenis_dokumen_brg}</td>
                         <td style={{ ...tdS, textAlign: 'center' }}>{row.nomor_grpo}</td>
                         <td style={{ ...tdS, textAlign: 'center' }}>{fmtDate(row.tanggal_grpo)}</td>
-                        <td style={{ ...tdS }}>{row.kode_bb}</td>
-                        <td style={{ ...tdS }}>{row.deskripsi_kode_bb}</td>
-                        <td style={{ ...tdS }}>{row.nama_uraian_barang}</td>
-                        <td style={{ ...tdS }}>{row.nama_barang}</td>
+                        <td style={tdS}>{row.kode_bb}</td>
+                        <td style={tdS}>{row.deskripsi_kode_bb}</td>
+                        <td style={tdS}>{row.nama_uraian_barang}</td>
+                        <td style={tdS}>{row.nama_barang}</td>
                         <td style={{ ...tdS, textAlign: 'center' }}>{row.satuan}</td>
                         <td style={{ ...tdS, textAlign: 'right' }}>{fmt(row.jumlah, 4)}</td>
                         <td style={{ ...tdS, textAlign: 'center' }}>{row.mata_uang_idr}</td>
@@ -290,36 +316,27 @@ export default function LaporanPemasukanBahanBaku() {
                         <td style={{ ...tdS, textAlign: 'right' }}>{fmt(row.total_idr)}</td>
                         <td style={{ ...tdS, textAlign: 'right' }}>{fmt(row.total_usd)}</td>
                         <td style={{ ...tdS, textAlign: 'center' }}>{row.gudang}</td>
-                        <td style={{ ...tdS }}>{row.penerima_subkontrak ?? ''}</td>
-                        <td style={{ ...tdS }}>{row.negara_asal_bb}</td>
+                        <td style={tdS}>{row.penerima_subkontrak ?? ''}</td>
+                        <td style={tdS}>{row.negara_asal_bb}</td>
                       </tr>
                     );
                   })}
 
-                  {/* Grand Total row */}
                   {totals && (
                     <tr style={{ background: '#ddd', fontWeight: 'bold' }}>
-                      <td colSpan={9} style={{ ...tdS, textAlign: 'center', fontWeight: 'bold' }}>
-                        Grand Total
-                      </td>
+                      <td colSpan={9} style={{ ...tdS, textAlign: 'center', fontWeight: 'bold' }}>Grand Total</td>
                       <td colSpan={6} style={tdS}></td>
-                      <td style={{ ...tdS, textAlign: 'right', fontWeight: 'bold' }}>
-                        {fmt(totals.total_jumlah, 4)}
-                      </td>
+                      <td style={{ ...tdS, textAlign: 'right', fontWeight: 'bold' }}>{fmt(totals.total_jumlah, 4)}</td>
                       <td colSpan={4} style={tdS}></td>
-                      <td style={{ ...tdS, textAlign: 'right', fontWeight: 'bold' }}>
-                        {fmt(totals.grand_total_idr)}
-                      </td>
-                      <td style={{ ...tdS, textAlign: 'right', fontWeight: 'bold' }}>
-                        {fmt(totals.grand_total_usd)}
-                      </td>
+                      <td style={{ ...tdS, textAlign: 'right', fontWeight: 'bold' }}>{fmt(totals.grand_total_idr)}</td>
+                      <td style={{ ...tdS, textAlign: 'right', fontWeight: 'bold' }}>{fmt(totals.grand_total_usd)}</td>
                       <td colSpan={3} style={tdS}></td>
                     </tr>
                   )}
                 </tbody>
               </table>
 
-              {rows.length === 0 && !isLoading && (
+              {rows.length === 0 && (
                 <p style={{ textAlign: 'center', padding: '20px', color: '#666' }}>
                   Tidak ada data untuk periode yang dipilih.
                 </p>

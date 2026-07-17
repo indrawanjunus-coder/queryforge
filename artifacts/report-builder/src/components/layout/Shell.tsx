@@ -2,7 +2,7 @@ import React from "react";
 import { Link, useLocation } from "wouter";
 import {
   LayoutDashboard, FileText, Plus, Database, LogOut,
-  Users, ShieldCheck, Settings, Activity, FolderOpen, PackageOpen,
+  Users, ShieldCheck, Settings, Activity, FolderOpen,
 } from "lucide-react";
 import { useAuth, canCreate, isAdmin } from "../../context/AuthContext";
 
@@ -15,7 +15,6 @@ export function Shell({ children }: { children: React.ReactNode }) {
     { href: "/reports",    label: "Semua Report",      icon: FileText },
     ...(user && (isAdmin(user.role) || user.role === "Manager") ? [
       { href: "/users",    label: "Manajemen User",    icon: Users },
-      { href: "/laporan/pemasukan-bahan-baku", label: "Pemasukan BB", icon: PackageOpen },
     ] : []),
     ...(user && isAdmin(user.role) ? [
       { href: "/roles",    label: "Master Role",       icon: ShieldCheck },

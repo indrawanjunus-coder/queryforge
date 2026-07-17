@@ -16,7 +16,6 @@ import UserManagement from './pages/UserManagement';
 import RoleMaster from './pages/RoleMaster';
 import Settings from './pages/Settings';
 import ActivityLog from './pages/ActivityLog';
-import LaporanPemasukanBahanBaku from './pages/LaporanPemasukanBahanBaku';
 import NotFound from './pages/not-found';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { Loader2 } from 'lucide-react';
@@ -57,7 +56,6 @@ function ProtectedRouter() {
         <Route path="/folders"           component={FolderManager} />
         <Route path="/logs"              component={ActivityLog} />
         <Route path="/settings"          component={Settings} />
-        <Route path="/laporan/pemasukan-bahan-baku" component={LaporanPemasukanBahanBaku} />
         <Route                           component={NotFound} />
       </Switch>
     </Shell>
