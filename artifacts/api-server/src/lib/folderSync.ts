@@ -132,6 +132,11 @@ export async function initFolderSync(): Promise<void> {
   `);
 }
 
+/** Delay helper used by the startup stagger */
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
 /**
  * Start the in-process scheduled-sync ticker.
  * Checks every 60 s whether any folder is due for a scheduled sync.
@@ -142,43 +147,100 @@ export async function initFolderSync(): Promise<void> {
  *   2. Due rows are claimed atomically with a single UPDATE…RETURNING before
  *      any sync work begins, so a second concurrent tick (if the guard were
  *      somehow bypassed) would find no claimable rows.
+ *
+ * Thundering-herd protection on startup:
+ *   - Folders overdue by more than one full interval (server was down a long
+ *     time) are rescheduled from NOW() without running a catch-up sync.
+ *   - Remaining overdue folders are synced one-by-one with a 7-second stagger
+ *     so they don't all hammer the DB at the same moment.
  */
 export function startScheduler(
   onSync?: (tableName: string, result: Awaited<ReturnType<typeof syncTableFromFolder>>) => Promise<void>
 ): () => void {
   let isRunning = false;
 
-  async function tick() {
+  /** Startup tick: skip deep backlog, stagger remaining overdue folders. */
+  async function startupTick() {
+    // Step 1: folders overdue by MORE than one full interval → just reschedule,
+    // no sync. This avoids replaying every missed window after a long outage.
+    await pool.query(
+      `UPDATE table_sync_config
+       SET next_sync_at = NOW() + (cron_interval_minutes * INTERVAL '1 minute'),
+           updated_at   = NOW()
+       WHERE enabled               = true
+         AND cron_enabled          = true
+         AND cron_interval_minutes > 0
+         AND next_sync_at IS NOT NULL
+         AND next_sync_at < NOW() - (cron_interval_minutes * INTERVAL '1 minute')`
+    );
+
+    // Step 2: claim folders that are still due (overdue ≤ 1 interval, or
+    // next_sync_at IS NULL meaning never scheduled yet).
+    const claimed = await pool.query<{ table_name: string; sync_mode: string; folder_path: string | null }>(
+      `UPDATE table_sync_config
+       SET next_sync_at = NOW() + (cron_interval_minutes * INTERVAL '1 minute'),
+           updated_at   = NOW()
+       WHERE enabled               = true
+         AND cron_enabled          = true
+         AND cron_interval_minutes > 0
+         AND (next_sync_at IS NULL OR next_sync_at <= NOW())
+       RETURNING table_name, sync_mode, folder_path`
+    );
+
+    // Step 3: sync claimed folders one-by-one with a stagger delay between them
+    // to avoid a simultaneous DB spike on server restart.
+    const STAGGER_MS = 7_000;
+    for (let i = 0; i < claimed.rows.length; i++) {
+      if (i > 0) await sleep(STAGGER_MS);
+      const row  = claimed.rows[i];
+      const mode = (row.sync_mode as "replace" | "append") ?? "replace";
+      const result = await syncTableFromFolder(row.table_name, mode, row.folder_path);
+      if (onSync) {
+        try {
+          await onSync(row.table_name, result);
+        } catch {
+          // Never let logging failure abort remaining syncs
+        }
+      }
+    }
+  }
+
+  /** Regular tick: atomically claim and sync all due rows. */
+  async function regularTick() {
+    // Atomically claim all due rows in one statement — no second tick can
+    // claim the same rows because next_sync_at is already advanced.
+    const claimed = await pool.query<{ table_name: string; sync_mode: string; folder_path: string | null }>(
+      `UPDATE table_sync_config
+       SET next_sync_at = NOW() + (cron_interval_minutes * INTERVAL '1 minute'),
+           updated_at   = NOW()
+       WHERE enabled               = true
+         AND cron_enabled          = true
+         AND cron_interval_minutes > 0
+         AND (next_sync_at IS NULL OR next_sync_at <= NOW())
+       RETURNING table_name, sync_mode, folder_path`
+    );
+
+    for (const row of claimed.rows) {
+      const mode = (row.sync_mode as "replace" | "append") ?? "replace";
+      const result = await syncTableFromFolder(row.table_name, mode, row.folder_path);
+      if (onSync) {
+        try {
+          await onSync(row.table_name, result);
+        } catch {
+          // Never let logging failure abort remaining syncs
+        }
+      }
+    }
+  }
+
+  async function tick(isStartup = false) {
     if (isRunning) return;          // single-flight guard
     isRunning = true;
     try {
-      // Atomically claim all due rows in one statement — no second tick can
-      // claim the same rows because next_sync_at is already advanced.
-      const claimed = await pool.query<{
-        table_name: string;
-        sync_mode: string;
-        folder_path: string | null;
-      }>(
-        `UPDATE table_sync_config
-         SET next_sync_at = NOW() + (cron_interval_minutes * INTERVAL '1 minute'),
-             updated_at   = NOW()
-         WHERE enabled            = true
-           AND cron_enabled       = true
-           AND cron_interval_minutes > 0
-           AND (next_sync_at IS NULL OR next_sync_at <= NOW())
-         RETURNING table_name, sync_mode, folder_path`
-      );
-
-      for (const row of claimed.rows) {
-        const mode = (row.sync_mode as "replace" | "append") ?? "replace";
-        const result = await syncTableFromFolder(row.table_name, mode, row.folder_path);
-        if (onSync) {
-          try {
-            await onSync(row.table_name, result);
-          } catch {
-            // Never let logging failure abort remaining syncs
-          }
-        }
+      if (isStartup) {
+        await startupTick();
+      } else {
+        await regularTick();
       }
     } catch {
       // Scheduler errors must never crash the server
@@ -187,9 +249,10 @@ export function startScheduler(
     }
   }
 
-  const handle = setInterval(() => { void tick(); }, 60_000);
-  // Also fire immediately so a newly enabled schedule doesn't wait a full minute
-  void tick();
+  const handle = setInterval(() => { void tick(false); }, 60_000);
+  // Fire an initial startup tick (with thundering-herd protection) immediately
+  // so a newly enabled schedule does not wait a full minute.
+  void tick(true);
   return () => clearInterval(handle);
 }
 
