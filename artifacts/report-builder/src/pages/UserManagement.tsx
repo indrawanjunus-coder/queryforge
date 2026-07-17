@@ -9,7 +9,7 @@ import { useAuth } from "../context/AuthContext";
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 interface Role   { id: number; role: string; }
-interface User   { id: number; name: string; username: string; role: string; role_id: number; }
+interface User   { id: number; name: string; username: string; email?: string; role: string; role_id: number; }
 interface Report { id: number; name: string; description?: string; assigned: boolean; }
 
 async function api(method: string, path: string, body?: any) {
@@ -47,11 +47,12 @@ export default function UserManagement() {
   const [reportTarget, setReportTarget] = useState<User | null>(null);
 
   // Form state
-  const [fName, setFName]     = useState("");
+  const [fName, setFName]         = useState("");
   const [fUsername, setFUsername] = useState("");
+  const [fEmail, setFEmail]       = useState("");
   const [fPassword, setFPassword] = useState("");
-  const [fRoleId, setFRoleId] = useState<number>(0);
-  const [saving, setSaving]   = useState(false);
+  const [fRoleId, setFRoleId]     = useState<number>(0);
+  const [saving, setSaving]       = useState(false);
 
   // Reset password
   const [newPwd, setNewPwd]   = useState("");
@@ -75,12 +76,12 @@ export default function UserManagement() {
 
   /* ── form helpers ──────────────────────────────────────────────────────── */
   const openCreate = () => {
-    setEditUser(null); setFName(""); setFUsername(""); setFPassword("");
+    setEditUser(null); setFName(""); setFUsername(""); setFEmail(""); setFPassword("");
     setFRoleId(roles.find(r => r.role === "Viewer")?.id ?? roles[0]?.id ?? 0);
     setShowForm(true);
   };
   const openEdit = (u: User) => {
-    setEditUser(u); setFName(u.name); setFUsername(u.username); setFPassword("");
+    setEditUser(u); setFName(u.name); setFUsername(u.username); setFEmail(u.email ?? ""); setFPassword("");
     setFRoleId(u.role_id); setShowForm(true);
   };
 
@@ -88,11 +89,11 @@ export default function UserManagement() {
     setSaving(true);
     try {
       if (editUser) {
-        await api("PUT", `/users/${editUser.id}`, { name: fName, username: fUsername, roleId: fRoleId });
+        await api("PUT", `/users/${editUser.id}`, { name: fName, username: fUsername, roleId: fRoleId, email: fEmail });
         toast.success("User berhasil diperbarui");
       } else {
-        await api("POST", "/users", { name: fName, username: fUsername, password: fPassword, roleId: fRoleId });
-        toast.success("User berhasil dibuat");
+        await api("POST", "/users", { name: fName, username: fUsername, password: fPassword, roleId: fRoleId, email: fEmail });
+        toast.success("User berhasil dibuat" + (fEmail ? " — email selamat datang terkirim" : ""));
       }
       setShowForm(false); load();
     } catch (e: any) { toast.error(e.message); }
@@ -191,6 +192,7 @@ export default function UserManagement() {
                 <tr className="border-b border-border bg-muted/30">
                   <th className="text-left px-5 py-3 text-xs font-semibold text-muted-foreground uppercase tracking-wide">Nama</th>
                   <th className="text-left px-5 py-3 text-xs font-semibold text-muted-foreground uppercase tracking-wide">Username</th>
+                  <th className="text-left px-5 py-3 text-xs font-semibold text-muted-foreground uppercase tracking-wide">Email</th>
                   <th className="text-left px-5 py-3 text-xs font-semibold text-muted-foreground uppercase tracking-wide">Role</th>
                   <th className="px-5 py-3 text-right text-xs font-semibold text-muted-foreground uppercase tracking-wide">Aksi</th>
                 </tr>
@@ -208,6 +210,7 @@ export default function UserManagement() {
                       </div>
                     </td>
                     <td className="px-5 py-3.5 font-mono text-muted-foreground text-xs">{u.username}</td>
+                    <td className="px-5 py-3.5 text-muted-foreground text-xs">{u.email || <span className="italic opacity-50">—</span>}</td>
                     <td className="px-5 py-3.5">
                       <span className={`text-xs font-semibold px-2 py-0.5 rounded ${ROLE_BADGE[u.role] ?? "bg-gray-100 text-gray-600"}`}>
                         {u.role}
@@ -246,7 +249,7 @@ export default function UserManagement() {
                   </tr>
                 ))}
                 {filtered.length === 0 && (
-                  <tr><td colSpan={4} className="text-center py-10 text-muted-foreground">Tidak ada user ditemukan</td></tr>
+                  <tr><td colSpan={5} className="text-center py-10 text-muted-foreground">Tidak ada user ditemukan</td></tr>
                 )}
               </tbody>
             </table>
@@ -266,6 +269,11 @@ export default function UserManagement() {
               <input value={fUsername} onChange={e => setFUsername(e.target.value.toLowerCase())} placeholder="contoh: budi.santoso"
                 className="input" />
               <p className="text-xs text-muted-foreground mt-1">Huruf kecil, angka, titik, underscore, strip</p>
+            </Field>
+            <Field label={<>Email <span className="text-muted-foreground font-normal text-xs">(opsional)</span></>}>
+              <input type="email" value={fEmail} onChange={e => setFEmail(e.target.value)} placeholder="user@domain.com"
+                className="input" />
+              <p className="text-xs text-muted-foreground mt-1">Digunakan untuk reset password dan notifikasi email</p>
             </Field>
             {!editUser && (
               <Field label="Password Awal">
@@ -293,7 +301,11 @@ export default function UserManagement() {
         <Modal title={`Reset Password — ${resetTarget.name}`} onClose={() => setResetTarget(null)}>
           <div className="p-6 space-y-4">
             <p className="text-sm text-muted-foreground">
-              Password lama akan langsung diganti. User harus menggunakan password baru ini untuk login berikutnya.
+              Password lama akan langsung diganti.{" "}
+              {resetTarget?.email
+                ? <>Email notifikasi akan dikirim ke <strong>{resetTarget.email}</strong>.</>
+                : <>User tidak memiliki email — notifikasi tidak akan dikirim.</>
+              }
             </p>
             <Field label="Password Baru">
               <input type="password" value={newPwd} onChange={e => setNewPwd(e.target.value)} placeholder="Min. 6 karakter"

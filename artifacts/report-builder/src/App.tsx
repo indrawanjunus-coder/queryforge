@@ -8,6 +8,8 @@ import Reports from './pages/Reports';
 import ReportBuilder from './pages/ReportBuilder';
 import ReportViewer from './pages/ReportViewer';
 import Login from './pages/Login';
+import ForgotPassword from './pages/ForgotPassword';
+import ResetPassword from './pages/ResetPassword';
 import DbAdmin from './pages/DbAdmin';
 import UserManagement from './pages/UserManagement';
 import RoleMaster from './pages/RoleMaster';
@@ -24,6 +26,10 @@ const queryClient = new QueryClient({
 function ProtectedRouter() {
   const { user, isLoading } = useAuth();
   const [location] = useLocation();
+
+  // Public routes — accessible without authentication
+  if (location.startsWith('/forgot-password')) return <ForgotPassword />;
+  if (location.startsWith('/reset-password'))  return <ResetPassword />;
 
   if (isLoading) {
     return (
