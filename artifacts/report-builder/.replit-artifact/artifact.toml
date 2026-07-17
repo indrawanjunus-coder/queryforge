@@ -1,0 +1,27 @@
+kind = "web"
+previewPath = "/"
+title = "Report Builder"
+version = "1.0.0"
+id = "artifacts/report-builder"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 19661
+
+[services.development]
+run = "pnpm --filter @workspace/report-builder run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/report-builder", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/report-builder/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "19661"
+BASE_PATH = "/"

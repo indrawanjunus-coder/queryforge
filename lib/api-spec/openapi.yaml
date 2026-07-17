@@ -3,20 +3,23 @@ info:
   # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: Report Builder API
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: database
+    description: Database introspection
+  - name: reports
+    description: Report management
 paths:
   /healthz:
     get:
       operationId: healthCheck
       tags: [health]
       summary: Health check
-      description: Returns server health status
       responses:
         "200":
           description: Healthy
@@ -24,13 +27,445 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /db/tables:
+    get:
+      operationId: listDbTables
+      tags: [database]
+      summary: List all tables in the database
+      responses:
+        "200":
+          description: List of tables
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DbTable"
+
+  /db/tables/{tableName}/columns:
+    get:
+      operationId: getTableColumns
+      tags: [database]
+      summary: Get columns for a table
+      parameters:
+        - name: tableName
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: List of columns
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DbColumn"
+        "404":
+          description: Table not found
+
+  /reports:
+    get:
+      operationId: listReports
+      tags: [reports]
+      summary: List all reports
+      responses:
+        "200":
+          description: List of reports
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Report"
+    post:
+      operationId: createReport
+      tags: [reports]
+      summary: Create a new report
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportInput"
+      responses:
+        "201":
+          description: Created report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Report"
+        "400":
+          description: Validation error
+
+  /reports/summary:
+    get:
+      operationId: getReportsSummary
+      tags: [reports]
+      summary: Summary counts and recent activity
+      responses:
+        "200":
+          description: Summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReportsSummary"
+
+  /reports/{id}:
+    get:
+      operationId: getReport
+      tags: [reports]
+      summary: Get a report by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Report"
+        "404":
+          description: Not found
+    put:
+      operationId: updateReport
+      tags: [reports]
+      summary: Update a report
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportInput"
+      responses:
+        "200":
+          description: Updated report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Report"
+        "404":
+          description: Not found
+    delete:
+      operationId: deleteReport
+      tags: [reports]
+      summary: Delete a report
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "204":
+          description: Deleted
+        "404":
+          description: Not found
+
+  /reports/{id}/run:
+    post:
+      operationId: runReport
+      tags: [reports]
+      summary: Execute a report and return results
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunReportOptions"
+      responses:
+        "200":
+          description: Report results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReportResult"
+        "400":
+          description: Query error
+        "404":
+          description: Not found
+
+  /reports/{id}/runs:
+    get:
+      operationId: listReportRuns
+      tags: [reports]
+      summary: List execution history for a report
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: List of runs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ReportRun"
+
 components:
   schemas:
     HealthStatus:
       type: object
+      required: [status]
       properties:
         status:
           type: string
-      required:
-        - status
 
+    DbTable:
+      type: object
+      required: [tableName, schemaName, rowCount]
+      properties:
+        tableName:
+          type: string
+        schemaName:
+          type: string
+        rowCount:
+          type: ["integer", "null"]
+
+    DbColumn:
+      type: object
+      required: [columnName, dataType, isNullable, tableName]
+      properties:
+        columnName:
+          type: string
+        dataType:
+          type: string
+        isNullable:
+          type: boolean
+        tableName:
+          type: string
+        isPrimaryKey:
+          type: boolean
+        isForeignKey:
+          type: boolean
+
+    ReportTableConfig:
+      type: object
+      required: [tableName, alias]
+      properties:
+        tableName:
+          type: string
+        alias:
+          type: string
+        schemaName:
+          type: string
+
+    ReportJoin:
+      type: object
+      required: [fromAlias, fromColumn, toAlias, toColumn, joinType]
+      properties:
+        fromAlias:
+          type: string
+        fromColumn:
+          type: string
+        toAlias:
+          type: string
+        toColumn:
+          type: string
+        joinType:
+          type: string
+          enum: [INNER, LEFT, RIGHT, FULL]
+
+    ReportField:
+      type: object
+      required: [tableAlias, columnName, alias]
+      properties:
+        tableAlias:
+          type: string
+        columnName:
+          type: string
+        alias:
+          type: string
+        visible:
+          type: boolean
+        aggregation:
+          type: ["string", "null"]
+          enum: [SUM, COUNT, AVG, MIN, MAX, null]
+
+    ReportFormula:
+      type: object
+      required: [name, expression]
+      properties:
+        name:
+          type: string
+        expression:
+          type: string
+        alias:
+          type: string
+
+    ReportFilter:
+      type: object
+      required: [tableAlias, columnName, operator, value]
+      properties:
+        tableAlias:
+          type: string
+        columnName:
+          type: string
+        operator:
+          type: string
+          enum: ["=", "!=", ">", "<", ">=", "<=", "LIKE", "IN", "IS NULL", "IS NOT NULL"]
+        value:
+          type: ["string", "null"]
+
+    Report:
+      type: object
+      required: [id, name, tables, fields, joins, formulas, filters, createdAt, updatedAt]
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        description:
+          type: ["string", "null"]
+        tables:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReportTableConfig"
+        joins:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReportJoin"
+        fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReportField"
+        formulas:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReportFormula"
+        filters:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReportFilter"
+        sortBy:
+          type: ["string", "null"]
+        sortDir:
+          type: ["string", "null"]
+          enum: [ASC, DESC, null]
+        limitRows:
+          type: ["integer", "null"]
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
+
+    ReportInput:
+      type: object
+      required: [name, tables, fields]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: ["string", "null"]
+        tables:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReportTableConfig"
+        joins:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReportJoin"
+        fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReportField"
+        formulas:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReportFormula"
+        filters:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReportFilter"
+        sortBy:
+          type: ["string", "null"]
+        sortDir:
+          type: ["string", "null"]
+          enum: [ASC, DESC, null]
+        limitRows:
+          type: ["integer", "null"]
+
+    RunReportOptions:
+      type: object
+      properties:
+        limit:
+          type: ["integer", "null"]
+        offset:
+          type: ["integer", "null"]
+
+    ReportResult:
+      type: object
+      required: [columns, rows, rowCount, executionMs]
+      properties:
+        columns:
+          type: array
+          items:
+            type: string
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        rowCount:
+          type: integer
+        executionMs:
+          type: integer
+        sql:
+          type: ["string", "null"]
+        error:
+          type: ["string", "null"]
+
+    ReportRun:
+      type: object
+      required: [id, reportId, executedAt, rowCount, executionMs, success]
+      properties:
+        id:
+          type: integer
+        reportId:
+          type: integer
+        executedAt:
+          type: string
+        rowCount:
+          type: integer
+        executionMs:
+          type: integer
+        success:
+          type: boolean
+        error:
+          type: ["string", "null"]
+
+    ReportsSummary:
+      type: object
+      required: [totalReports, totalRuns, recentReports]
+      properties:
+        totalReports:
+          type: integer
+        totalRuns:
+          type: integer
+        recentReports:
+          type: array
+          items:
+            $ref: "#/components/schemas/Report"

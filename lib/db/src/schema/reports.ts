@@ -1,0 +1,70 @@
+import { pgTable, serial, text, integer, timestamp, jsonb, boolean } from "drizzle-orm/pg-core";
+import { createInsertSchema } from "drizzle-zod";
+import { z } from "zod/v4";
+
+export const reportsTable = pgTable("reports", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description"),
+  tables: jsonb("tables").notNull().$type<ReportTableConfig[]>().default([]),
+  joins: jsonb("joins").notNull().$type<ReportJoin[]>().default([]),
+  fields: jsonb("fields").notNull().$type<ReportField[]>().default([]),
+  formulas: jsonb("formulas").notNull().$type<ReportFormula[]>().default([]),
+  filters: jsonb("filters").notNull().$type<ReportFilter[]>().default([]),
+  sortBy: text("sort_by"),
+  sortDir: text("sort_dir"),
+  limitRows: integer("limit_rows"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export const reportRunsTable = pgTable("report_runs", {
+  id: serial("id").primaryKey(),
+  reportId: integer("report_id").notNull().references(() => reportsTable.id, { onDelete: "cascade" }),
+  executedAt: timestamp("executed_at").notNull().defaultNow(),
+  rowCount: integer("row_count").notNull().default(0),
+  executionMs: integer("execution_ms").notNull().default(0),
+  success: boolean("success").notNull().default(true),
+  error: text("error"),
+});
+
+export const insertReportSchema = createInsertSchema(reportsTable).omit({ id: true, createdAt: true, updatedAt: true });
+export type InsertReport = z.infer<typeof insertReportSchema>;
+export type Report = typeof reportsTable.$inferSelect;
+export type ReportRun = typeof reportRunsTable.$inferSelect;
+
+// Type interfaces for JSONB fields
+export interface ReportTableConfig {
+  tableName: string;
+  alias: string;
+  schemaName?: string;
+}
+
+export interface ReportJoin {
+  fromAlias: string;
+  fromColumn: string;
+  toAlias: string;
+  toColumn: string;
+  joinType: "INNER" | "LEFT" | "RIGHT" | "FULL";
+}
+
+export interface ReportField {
+  tableAlias: string;
+  columnName: string;
+  alias: string;
+  visible?: boolean;
+  aggregation?: "SUM" | "COUNT" | "AVG" | "MIN" | "MAX" | null;
+}
+
+export interface ReportFormula {
+  name: string;
+  expression: string;
+  alias: string;
+}
+
+export interface ReportFilter {
+  tableAlias: string;
+  columnName: string;
+  operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "LIKE" | "IN" | "IS NULL" | "IS NOT NULL";
+  value: string | null;
+}
