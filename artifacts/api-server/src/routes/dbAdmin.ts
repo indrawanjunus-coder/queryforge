@@ -159,10 +159,10 @@ router.get("/tables/:name/data", requireAuth, adminOnly, async (req, res) => {
     );
     const total = parseInt(countRes.rows[0].total, 10);
 
-    // paginated data
+    // paginated data — limit/offset already validated as integers, safe to inline
     const dataRes = await pool.query(
-      `SELECT * FROM ${qi(name)} ${where} LIMIT ${p++} OFFSET ${p++}`,
-      [...params, limit, offset]
+      `SELECT * FROM ${qi(name)} ${where} LIMIT ${limit} OFFSET ${offset}`,
+      params
     );
 
     res.json({

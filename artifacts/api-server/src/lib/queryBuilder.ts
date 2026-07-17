@@ -21,6 +21,19 @@ export interface DateFilterParams {
   dateYear?: number;
 }
 
+export interface RuntimeFilterValue {
+  id?: string;
+  tableAlias: string;
+  columnName: string;
+  filterKind: 'field' | 'date-range' | 'month-year';
+  operator?: string;   // for 'field' kind
+  value?: string;      // for 'field' kind
+  dateFrom?: string;   // for 'date-range'
+  dateTo?: string;     // for 'date-range'
+  dateMonth?: number;  // for 'month-year'
+  dateYear?: number;   // for 'month-year'
+}
+
 const ALLOWED_JOIN_TYPES   = new Set(["INNER", "LEFT", "RIGHT", "FULL"]);
 const ALLOWED_SORT_DIRS    = new Set(["ASC", "DESC"]);
 const ALLOWED_AGGREGATIONS = new Set(["SUM", "COUNT", "AVG", "MIN", "MAX"]);
@@ -54,7 +67,8 @@ export function buildReportSQL(
   def: ReportDefinition,
   limit?: number,
   offset?: number,
-  dateFilter?: DateFilterParams
+  dateFilter?: DateFilterParams,
+  runtimeFilterValues?: RuntimeFilterValue[]
 ): string {
   const { tables, joins, fields, formulas, filters, sortBy, sortDir, limitRows } = def;
 
@@ -125,7 +139,37 @@ export function buildReportSQL(
     }
   }
 
-  // Runtime date filter
+  // Runtime filter values (user-provided at run time, configured per-report)
+  if (runtimeFilterValues?.length) {
+    for (const rfv of runtimeFilterValues) {
+      if (!rfv.tableAlias || !rfv.columnName) continue;
+      try {
+        validateIdent(rfv.tableAlias); validateIdent(rfv.columnName);
+      } catch { continue; }
+      const colRef = `${quoteIdent(rfv.tableAlias)}.${quoteIdent(rfv.columnName)}`;
+
+      if (rfv.filterKind === 'field') {
+        const op = rfv.operator ?? '=';
+        if (!ALLOWED_OPS.has(op)) continue;
+        if (rfv.value === undefined || rfv.value === null || rfv.value === '') continue;
+        if (op === 'IN') {
+          const vals = rfv.value.split(',').map((v: string) => `'${v.trim().replace(/'/g, "''")}'`).join(', ');
+          whereParts.push(`${colRef} IN (${vals})`);
+        } else {
+          const safeVal = rfv.value.replace(/'/g, "''");
+          whereParts.push(`${colRef} ${op} '${safeVal}'`);
+        }
+      } else if (rfv.filterKind === 'date-range') {
+        if (rfv.dateFrom) whereParts.push(`${colRef} >= '${rfv.dateFrom.replace(/[^0-9-]/g, "")}'`);
+        if (rfv.dateTo)   whereParts.push(`${colRef} <= '${rfv.dateTo.replace(/[^0-9-]/g, "")} 23:59:59'`);
+      } else if (rfv.filterKind === 'month-year') {
+        if (rfv.dateYear)  whereParts.push(`EXTRACT(YEAR  FROM ${colRef}) = ${Number(rfv.dateYear)}`);
+        if (rfv.dateMonth) whereParts.push(`EXTRACT(MONTH FROM ${colRef}) = ${Number(rfv.dateMonth)}`);
+      }
+    }
+  }
+
+  // Runtime date filter (legacy single date filter)
   if (dateFilter?.tableAlias && dateFilter?.columnName) {
     validateIdent(dateFilter.tableAlias); validateIdent(dateFilter.columnName);
     const colRef = `${quoteIdent(dateFilter.tableAlias)}.${quoteIdent(dateFilter.columnName)}`;

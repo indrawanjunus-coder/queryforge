@@ -1,7 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useRoute, Link } from 'wouter';
 import { useGetReport, useRunReport, useListReportRuns } from '@workspace/api-client-react';
-import { Play, ArrowLeft, Clock, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, FileCode, RefreshCcw, Database, UserCheck, CalendarDays, X } from 'lucide-react';
+import {
+  Play, ArrowLeft, Clock, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight,
+  FileCode, RefreshCcw, Database, UserCheck, CalendarDays, CalendarRange,
+  SlidersHorizontal, X, AlignLeft,
+} from 'lucide-react';
 import { format } from 'date-fns';
 import { ExportButtons } from '../components/ExportButtons';
 import { AssignReportModal } from '../components/AssignReportModal';
@@ -9,8 +13,32 @@ import { useAuth, canAssign } from '../context/AuthContext';
 import LaporanPemasukanBahanBaku from './LaporanPemasukanBahanBaku';
 
 const CUSTOM_LAPORAN_BB = '__laporan_pemasukan_bahan_baku';
-
 const MONTHS = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+
+/** Shape of a runtime filter definition saved on the report */
+interface RuntimeFilterDef {
+  id: string;
+  label: string;
+  tableAlias: string;
+  columnName: string;
+  filterKind: 'field' | 'date-range' | 'month-year';
+  operator?: string;
+  required?: boolean;
+}
+
+/** Shape of user-filled values for a runtime filter */
+interface RuntimeFilterValue {
+  id: string;
+  tableAlias: string;
+  columnName: string;
+  filterKind: 'field' | 'date-range' | 'month-year';
+  operator?: string;
+  value?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  dateMonth?: number;
+  dateYear?: number;
+}
 
 export default function ReportViewer() {
   const [, params] = useRoute('/reports/:id/run');
@@ -30,63 +58,68 @@ export default function ReportViewer() {
   const [hasRunInitially, setHasRunInitially] = useState(false);
   const [showAssign, setShowAssign]     = useState(false);
 
-  // Date filter state
-  const [showDateFilter, setShowDateFilter] = useState(false);
-  const [dateFilterType, setDateFilterType] = useState<'range'|'month-year'>('range');
-  const [dateFrom, setDateFrom]         = useState('');
-  const [dateTo, setDateTo]             = useState('');
-  const [dateMonth, setDateMonth]       = useState(new Date().getMonth() + 1);
-  const [dateYear, setDateYear]         = useState(new Date().getFullYear());
-  const [dateAlias, setDateAlias]       = useState('');
-  const [dateColumn, setDateColumn]     = useState('');
+  // Runtime filter values — keyed by filter id
+  const [filterValues, setFilterValues] = useState<Record<string, Partial<RuntimeFilterValue>>>({});
 
-  // Collect date columns from report fields
-  const dateFields = report ? ((report.fields as any[]) || []).filter((f: any) =>
-    ['date','timestamp','created_date','updated_date','tgl','tanggal'].some(k =>
-      f.columnName?.toLowerCase().includes(k) || f.alias?.toLowerCase().includes('tgl') || f.alias?.toLowerCase().includes('date')
-    )
-  ) : [];
+  const configuredFilters: RuntimeFilterDef[] = ((report as any)?.runtimeFilters ?? []);
 
-  const buildRunPayload = () => {
-    const base: any = { limit: report?.limitRows ?? 1000 };
-    if (showDateFilter && dateAlias && dateColumn) {
-      base.dateFilterAlias  = dateAlias;
-      base.dateFilterColumn = dateColumn;
-      base.dateFilterType   = dateFilterType;
-      if (dateFilterType === 'range') {
-        if (dateFrom) base.dateFrom = dateFrom;
-        if (dateTo)   base.dateTo   = dateTo;
-      } else {
-        base.dateMonth = dateMonth;
-        base.dateYear  = dateYear;
-      }
-    }
-    return base;
+  // Update a single field in one filter's values
+  const setFilterField = (id: string, patch: Partial<RuntimeFilterValue>) => {
+    setFilterValues(prev => ({ ...prev, [id]: { ...(prev[id] ?? {}), ...patch } }));
   };
 
+  // Build the runtimeFilterValues array for the run payload
+  const buildRuntimeFilterValues = (): RuntimeFilterValue[] => {
+    return configuredFilters
+      .map(rf => ({
+        id: rf.id,
+        tableAlias: rf.tableAlias,
+        columnName: rf.columnName,
+        filterKind: rf.filterKind,
+        operator: rf.operator,
+        ...(filterValues[rf.id] ?? {}),
+      }))
+      .filter(rfv => {
+        if (rfv.filterKind === 'field')      return !!rfv.value;
+        if (rfv.filterKind === 'date-range') return !!(rfv.dateFrom || rfv.dateTo);
+        if (rfv.filterKind === 'month-year') return !!(rfv.dateMonth || rfv.dateYear);
+        return false;
+      });
+  };
+
+  // Check required filters are filled
+  const missingRequired = configuredFilters.filter(rf => {
+    if (!rf.required) return false;
+    const v = filterValues[rf.id] ?? {};
+    if (rf.filterKind === 'field')      return !v.value;
+    if (rf.filterKind === 'date-range') return !(v as any).dateFrom && !(v as any).dateTo;
+    if (rf.filterKind === 'month-year') return !(v as any).dateMonth && !(v as any).dateYear;
+    return false;
+  });
+
   const handleRun = () => {
+    if (missingRequired.length) return;
     setResults(null);
-    runReport.mutate({ id: reportId, data: buildRunPayload() }, {
+    const payload: any = { limit: report?.limitRows ?? 1000 };
+    const rfvs = buildRuntimeFilterValues();
+    if (rfvs.length) payload.runtimeFilterValues = rfvs;
+    runReport.mutate({ id: reportId, data: payload }, {
       onSuccess: (data) => { setResults(data); refetchHistory(); }
     });
   };
 
+  // Auto-run on load (unless custom laporan or has required unfilled filters)
   useEffect(() => {
-    if (reportId && report && !hasRunInitially) {
-      // Skip auto-run for custom laporan types — they handle their own data fetching
-      if ((report.tables as any[])?.[0]?.tableName === CUSTOM_LAPORAN_BB) return;
-      setHasRunInitially(true);
-      handleRun();
-    }
+    if (!reportId || !report || hasRunInitially) return;
+    if ((report.tables as any[])?.[0]?.tableName === CUSTOM_LAPORAN_BB) return;
+    const hasRequired = ((report as any).runtimeFilters ?? []).some((rf: any) => rf.required);
+    if (hasRequired) return; // wait for user to fill required filters
+    setHasRunInitially(true);
+    const payload: any = { limit: report?.limitRows ?? 1000 };
+    runReport.mutate({ id: reportId, data: payload }, {
+      onSuccess: (data) => { setResults(data); refetchHistory(); }
+    });
   }, [reportId, report, hasRunInitially]);
-
-  // Pre-select first date field if available
-  useEffect(() => {
-    if (dateFields.length > 0 && !dateAlias) {
-      setDateAlias(dateFields[0].tableAlias || '');
-      setDateColumn(dateFields[0].columnName || '');
-    }
-  }, [report]);
 
   if (isReportLoading) return (
     <div className="flex h-screen items-center justify-center bg-background">
@@ -107,13 +140,13 @@ export default function ReportViewer() {
     return <LaporanPemasukanBahanBaku />;
   }
 
-  // All date-type fields from the selected tables for the filter picker
-  const allFields = ((report.fields as any[]) || []);
+  const hasConfiguredFilters = configuredFilters.length > 0;
 
   return (
     <div className="flex h-screen bg-background overflow-hidden font-sans">
       <div className="flex-1 flex flex-col min-w-0 border-r border-border relative z-10">
-        {/* Header */}
+
+        {/* ── Header ──────────────────────────────────────────────────── */}
         <header className="h-auto min-h-16 border-b border-border bg-card px-6 py-3 flex flex-wrap items-center gap-3 shrink-0 shadow-sm z-20">
           <Link href="/reports" className="text-muted-foreground hover:text-foreground transition-colors mr-1">
             <ArrowLeft size={18} />
@@ -123,103 +156,67 @@ export default function ReportViewer() {
             {report.description && <p className="text-xs text-muted-foreground truncate">{report.description}</p>}
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            {/* Export buttons (only when results available) */}
             {results?.rows?.length > 0 && (
               <ExportButtons columns={results.columns} rows={results.rows} filename={report.name} />
             )}
-            {/* Date filter toggle */}
-            <button onClick={() => setShowDateFilter(v => !v)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border rounded-lg transition-all ${showDateFilter ? 'bg-primary/10 border-primary/40 text-primary' : 'border-border text-muted-foreground hover:text-foreground hover:border-border'}`}>
-              <CalendarDays size={13} /> Filter Tanggal
-            </button>
-            {/* Assign (admin/manager) */}
             {user && canAssign(user.role) && (
               <button onClick={() => setShowAssign(true)}
                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-border rounded-lg hover:bg-muted transition-all text-muted-foreground hover:text-foreground">
                 <UserCheck size={13} /> Assign
               </button>
             )}
-            {/* Edit (admin/manager) */}
             {user && canAssign(user.role) && (
               <Link href={`/reports/${reportId}/edit`}
                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-border rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground">
                 Edit Query
               </Link>
             )}
-            <button onClick={handleRun} disabled={runReport.isPending}
-              className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2 rounded-lg text-sm font-semibold hover:bg-primary/90 transition-all shadow-md disabled:opacity-60">
+            <button
+              onClick={handleRun}
+              disabled={runReport.isPending || missingRequired.length > 0}
+              title={missingRequired.length > 0 ? `Lengkapi filter wajib: ${missingRequired.map(r => r.label).join(', ')}` : ''}
+              className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2 rounded-lg text-sm font-semibold hover:bg-primary/90 transition-all shadow-md disabled:opacity-60 disabled:cursor-not-allowed">
               {runReport.isPending ? <RefreshCcw size={15} className="animate-spin" /> : <Play size={15} className="ml-0.5" />}
               {runReport.isPending ? 'Menjalankan...' : 'Jalankan'}
             </button>
           </div>
         </header>
 
-        {/* Date Filter Panel */}
-        {showDateFilter && (
-          <div className="border-b border-border bg-muted/30 px-6 py-4">
-            <div className="flex flex-wrap items-end gap-4">
-              <div>
-                <label className="text-xs font-semibold text-foreground mb-1 block">Kolom Tanggal</label>
-                <select value={`${dateAlias}.${dateColumn}`}
-                  onChange={e => { const [a, c] = e.target.value.split('.'); setDateAlias(a); setDateColumn(c); }}
-                  className="px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/40 bg-background">
-                  <option value=".">-- Pilih kolom --</option>
-                  {allFields.map((f: any, i: number) => (
-                    <option key={i} value={`${f.tableAlias}.${f.columnName}`}>{f.alias || f.columnName}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-semibold text-foreground mb-1 block">Tipe Filter</label>
-                <div className="flex rounded-lg border border-border overflow-hidden">
-                  {(['range','month-year'] as const).map(t => (
-                    <button key={t} onClick={() => setDateFilterType(t)}
-                      className={`px-3 py-2 text-xs font-semibold transition-colors ${dateFilterType === t ? 'bg-primary text-primary-foreground' : 'bg-background text-muted-foreground hover:bg-muted'}`}>
-                      {t === 'range' ? '📅 Range Tanggal' : '🗓 Bulan & Tahun'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {dateFilterType === 'range' ? (
-                <>
-                  <div>
-                    <label className="text-xs font-semibold text-foreground mb-1 block">Dari Tanggal</label>
-                    <input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)}
-                      className="px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/40 bg-background" />
-                  </div>
-                  <div>
-                    <label className="text-xs font-semibold text-foreground mb-1 block">Sampai Tanggal</label>
-                    <input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)}
-                      className="px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/40 bg-background" />
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div>
-                    <label className="text-xs font-semibold text-foreground mb-1 block">Bulan</label>
-                    <select value={dateMonth} onChange={e => setDateMonth(Number(e.target.value))}
-                      className="px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/40 bg-background">
-                      {MONTHS.map((m, i) => <option key={i+1} value={i+1}>{m}</option>)}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-xs font-semibold text-foreground mb-1 block">Tahun</label>
-                    <select value={dateYear} onChange={e => setDateYear(Number(e.target.value))}
-                      className="px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/40 bg-background">
-                      {Array.from({length: 10}, (_, i) => new Date().getFullYear() - i).map(y => <option key={y}>{y}</option>)}
-                    </select>
-                  </div>
-                </>
+        {/* ── Runtime Filters Panel ────────────────────────────────────── */}
+        {hasConfiguredFilters && (
+          <div className="border-b border-border bg-gradient-to-r from-primary/5 to-transparent px-6 py-4 shrink-0">
+            <div className="flex items-center gap-2 mb-3">
+              <SlidersHorizontal size={14} className="text-primary" />
+              <span className="text-xs font-bold text-foreground uppercase tracking-wider">Filter</span>
+              {missingRequired.length > 0 && (
+                <span className="text-xs bg-amber-100 text-amber-700 border border-amber-300 px-2 py-0.5 rounded-full font-semibold">
+                  {missingRequired.length} filter wajib belum diisi
+                </span>
               )}
-              <button onClick={() => setShowDateFilter(false)}
-                className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground px-2 py-2 rounded-lg hover:bg-muted transition-colors">
-                <X size={14} /> Reset
-              </button>
+            </div>
+            <div className="flex flex-wrap items-end gap-4">
+              {configuredFilters.map(rf => (
+                <RuntimeFilterControl
+                  key={rf.id}
+                  def={rf}
+                  value={filterValues[rf.id] ?? {}}
+                  onChange={patch => setFilterField(rf.id, patch)}
+                />
+              ))}
+              {/* Reset button */}
+              {Object.values(filterValues).some(v => Object.values(v).some(Boolean)) && (
+                <button
+                  onClick={() => setFilterValues({})}
+                  className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground px-2 py-2 rounded-lg hover:bg-muted transition-colors self-end mb-0.5"
+                >
+                  <X size={13} /> Reset semua
+                </button>
+              )}
             </div>
           </div>
         )}
 
-        {/* Results */}
+        {/* ── Results ─────────────────────────────────────────────────── */}
         <main className="flex-1 overflow-auto p-4">
           {runReport.isPending ? (
             <div className="flex flex-col h-full items-center justify-center gap-4 text-muted-foreground">
@@ -282,14 +279,27 @@ export default function ReportViewer() {
             </div>
           ) : (
             <div className="flex flex-col h-full items-center justify-center text-muted-foreground">
-              <Database size={64} className="mb-4 opacity-10" />
-              <p className="text-lg font-medium">Siap menjalankan query.</p>
+              {missingRequired.length > 0 ? (
+                <>
+                  <SlidersHorizontal size={48} className="mb-4 opacity-20" />
+                  <p className="text-lg font-medium">Lengkapi filter terlebih dahulu</p>
+                  <p className="text-sm mt-1">
+                    Filter wajib: <strong>{missingRequired.map(r => r.label).join(', ')}</strong>
+                  </p>
+                </>
+              ) : (
+                <>
+                  <Database size={64} className="mb-4 opacity-10" />
+                  <p className="text-lg font-medium">Siap menjalankan query.</p>
+                  {hasConfiguredFilters && <p className="text-sm mt-1 opacity-70">Atur filter di atas lalu tekan Jalankan.</p>}
+                </>
+              )}
             </div>
           )}
         </main>
       </div>
 
-      {/* Sidebar: Run History */}
+      {/* ── Sidebar: Run History ─────────────────────────────────────── */}
       <div className="w-72 bg-card flex flex-col shrink-0 border-l border-border z-0 shadow-[-4px_0_15px_-3px_rgba(0,0,0,0.05)]">
         <div className="p-5 font-bold border-b border-border text-foreground flex items-center gap-2 tracking-tight">
           <Clock size={18} className="text-primary" />Riwayat Eksekusi
@@ -323,4 +333,93 @@ export default function ReportViewer() {
       )}
     </div>
   );
+}
+
+// ── RuntimeFilterControl ──────────────────────────────────────────────────
+function RuntimeFilterControl({
+  def, value, onChange,
+}: {
+  def: RuntimeFilterDef;
+  value: Partial<RuntimeFilterValue>;
+  onChange: (patch: Partial<RuntimeFilterValue>) => void;
+}) {
+  const isRequired = def.required;
+  const labelEl = (
+    <label className="text-xs font-semibold text-foreground mb-1 block flex items-center gap-1">
+      {def.filterKind === 'field'      && <AlignLeft size={11} className="text-primary" />}
+      {def.filterKind === 'date-range' && <CalendarRange size={11} className="text-primary" />}
+      {def.filterKind === 'month-year' && <CalendarDays size={11} className="text-primary" />}
+      {def.label || def.columnName}
+      {isRequired && <span className="text-destructive text-xs">*</span>}
+    </label>
+  );
+
+  const inputClass = "px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/40 bg-background min-w-[140px]";
+
+  if (def.filterKind === 'field') {
+    return (
+      <div className="flex flex-col gap-1">
+        {labelEl}
+        <div className="flex items-center gap-1">
+          <span className="text-xs font-mono text-primary bg-primary/10 px-2 py-2 rounded-lg border border-primary/20">
+            {def.operator || '='}
+          </span>
+          <input
+            type="text"
+            value={(value as any).value ?? ''}
+            onChange={e => onChange({ value: e.target.value })}
+            placeholder={`Nilai ${def.label || def.columnName}`}
+            className={inputClass}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (def.filterKind === 'date-range') {
+    return (
+      <div className="flex flex-col gap-1">
+        {labelEl}
+        <div className="flex items-center gap-2">
+          <input type="date" value={(value as any).dateFrom ?? ''}
+            onChange={e => onChange({ dateFrom: e.target.value })}
+            className={inputClass} />
+          <span className="text-xs text-muted-foreground font-semibold">s/d</span>
+          <input type="date" value={(value as any).dateTo ?? ''}
+            onChange={e => onChange({ dateTo: e.target.value })}
+            className={inputClass} />
+        </div>
+      </div>
+    );
+  }
+
+  if (def.filterKind === 'month-year') {
+    return (
+      <div className="flex flex-col gap-1">
+        {labelEl}
+        <div className="flex items-center gap-2">
+          <select
+            value={(value as any).dateMonth ?? ''}
+            onChange={e => onChange({ dateMonth: Number(e.target.value) || undefined })}
+            className={inputClass + ' min-w-[120px]'}
+          >
+            <option value="">Semua bulan</option>
+            {MONTHS.map((m, i) => <option key={i+1} value={i+1}>{m}</option>)}
+          </select>
+          <select
+            value={(value as any).dateYear ?? ''}
+            onChange={e => onChange({ dateYear: Number(e.target.value) || undefined })}
+            className={inputClass + ' min-w-[90px]'}
+          >
+            <option value="">Semua tahun</option>
+            {Array.from({ length: 10 }, (_, i) => new Date().getFullYear() - i).map(y => (
+              <option key={y} value={y}>{y}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+    );
+  }
+
+  return null;
 }

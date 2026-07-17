@@ -123,6 +123,7 @@ export interface Report {
   fields: ReportField[];
   formulas: ReportFormula[];
   filters: ReportFilter[];
+  runtimeFilters?: ReportRuntimeFilter[];
   /** @nullable */
   sortBy?: string | null;
   /** @nullable */
@@ -144,6 +145,18 @@ export const ReportInputSortDir = {
   DESC: 'DESC',
 } as const;
 
+export type ReportRuntimeFilterKind = 'field' | 'date-range' | 'month-year';
+
+export interface ReportRuntimeFilter {
+  id: string;
+  label: string;
+  tableAlias: string;
+  columnName: string;
+  filterKind: ReportRuntimeFilterKind;
+  operator?: '=' | '!=' | '>' | '<' | '>=' | '<=' | 'LIKE' | 'IN';
+  required?: boolean;
+}
+
 export interface ReportInput {
   /** @minLength 1 */
   name: string;
@@ -154,6 +167,7 @@ export interface ReportInput {
   fields: ReportField[];
   formulas?: ReportFormula[];
   filters?: ReportFilter[];
+  runtimeFilters?: ReportRuntimeFilter[];
   /** @nullable */
   sortBy?: string | null;
   /** @nullable */

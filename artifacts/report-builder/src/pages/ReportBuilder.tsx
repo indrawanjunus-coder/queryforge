@@ -13,7 +13,8 @@ import {
 } from '@workspace/api-client-react';
 import { 
   ArrowRight, ArrowLeft, Save, Plus, Trash2, Database,
-  Table as TableIcon, Columns, Filter, Sigma, Hash, Link as LinkIcon
+  Table as TableIcon, Columns, Filter, Sigma, Hash, Link as LinkIcon,
+  SlidersHorizontal, Calendar, CalendarRange, AlignLeft, ToggleLeft
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -33,7 +34,7 @@ export default function ReportBuilder() {
   const updateReport = useUpdateReport();
 
   const [step, setStep] = useState(1);
-  const totalSteps = 6;
+  const totalSteps = 7;
 
   // Builder State
   const [name, setName] = useState('');
@@ -43,6 +44,7 @@ export default function ReportBuilder() {
   const [joins, setJoins] = useState<any[]>([]);
   const [formulas, setFormulas] = useState<any[]>([]);
   const [filters, setFilters] = useState<any[]>([]);
+  const [runtimeFilters, setRuntimeFilters] = useState<any[]>([]);
   const [sortBy, setSortBy] = useState<string | null>(null);
   const [sortDir, setSortDir] = useState<any>(null);
   const [limit, setLimit] = useState<number | null>(100);
@@ -57,6 +59,7 @@ export default function ReportBuilder() {
       setJoins(report.joins || []);
       setFormulas(report.formulas || []);
       setFilters(report.filters || []);
+      setRuntimeFilters((report as any).runtimeFilters || []);
       setSortBy(report.sortBy || null);
       setSortDir(report.sortDir || null);
       setLimit(report.limitRows || null);
@@ -73,10 +76,11 @@ export default function ReportBuilder() {
       joins,
       formulas,
       filters,
+      runtimeFilters,
       sortBy,
       sortDir,
       limitRows: limit
-    };
+    } as any;
 
     if (isEdit) {
       updateReport.mutate({ id: id!, data: payload }, {
@@ -100,7 +104,7 @@ export default function ReportBuilder() {
   const isStepValid = () => {
     if (step === 1) return selectedTables.length > 0;
     if (step === 2) return fields.length > 0;
-    if (step === 6) return name.trim().length > 0;
+    if (step === 7) return name.trim().length > 0;
     return true;
   };
 
@@ -112,7 +116,8 @@ export default function ReportBuilder() {
         { num: 3, label: 'Joins', icon: LinkIcon },
         { num: 4, label: 'Formulas', icon: Sigma },
         { num: 5, label: 'Filters', icon: Filter },
-        { num: 6, label: 'Review', icon: Save }
+        { num: 6, label: 'Runtime Filters', icon: SlidersHorizontal },
+        { num: 7, label: 'Review', icon: Save }
       ].map((s, idx) => (
         <React.Fragment key={s.num}>
           <button 
@@ -125,7 +130,7 @@ export default function ReportBuilder() {
             <span className="hidden sm:inline">Step {s.num}: </span>
             {s.label}
           </button>
-          {idx < 5 && <div className={`w-6 h-[2px] shrink-0 rounded-full transition-colors ${step > s.num ? 'bg-primary/50' : 'bg-border'}`} />}
+          {idx < 6 && <div className={`w-6 h-[2px] shrink-0 rounded-full transition-colors ${step > s.num ? 'bg-primary/50' : 'bg-border'}`} />}
         </React.Fragment>
       ))}
     </div>
@@ -153,7 +158,8 @@ export default function ReportBuilder() {
           {step === 3 && <StepJoins selectedTables={selectedTables} joins={joins} setJoins={setJoins} />}
           {step === 4 && <StepFormulas formulas={formulas} setFormulas={setFormulas} />}
           {step === 5 && <StepFilters selectedTables={selectedTables} filters={filters} setFilters={setFilters} />}
-          {step === 6 && (
+          {step === 6 && <StepRuntimeFilters selectedTables={selectedTables} runtimeFilters={runtimeFilters} setRuntimeFilters={setRuntimeFilters} />}
+          {step === 7 && (
             <StepReview 
               name={name} setName={setName} 
               description={description} setDescription={setDescription}
@@ -186,7 +192,7 @@ export default function ReportBuilder() {
               className="bg-emerald-600 text-white px-8 py-2.5 rounded-lg font-bold flex items-center gap-2 hover:bg-emerald-700 transition-all shadow-md hover:shadow-lg disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Save size={18} /> 
-              {isEdit ? 'Update Report' : 'Save & Execute'}
+              {isEdit ? 'Update Report' : 'Save & Run'}
             </button>
           )}
         </div>
@@ -548,6 +554,158 @@ function StepFilters({ selectedTables, filters, setFilters }: any) {
       </div>
       <button onClick={addFilter} className="flex items-center gap-2 text-sm font-bold text-primary hover:text-primary-foreground border-2 border-dashed border-primary/40 p-4 rounded-xl w-full justify-center bg-primary/5 hover:bg-primary transition-all duration-300 shadow-sm">
         <Plus size={18} /> Add Filter Rule
+      </button>
+    </div>
+  );
+}
+
+const FILTER_KIND_OPTIONS = [
+  { value: 'field',      label: 'Nilai Field',    icon: AlignLeft,    desc: 'Input teks/angka untuk filter kolom tertentu' },
+  { value: 'date-range', label: 'Range Tanggal',  icon: CalendarRange, desc: 'Filter dari tanggal sampai tanggal' },
+  { value: 'month-year', label: 'Bulan & Tahun',  icon: Calendar,      desc: 'Filter berdasarkan bulan dan tahun' },
+];
+
+const FIELD_OPERATORS = ['=', '!=', '>', '<', '>=', '<=', 'LIKE', 'IN'];
+
+function StepRuntimeFilters({ selectedTables, runtimeFilters, setRuntimeFilters }: any) {
+  const addFilter = () => {
+    setRuntimeFilters([...runtimeFilters, {
+      id: Math.random().toString(36).slice(2, 10),
+      label: '',
+      tableAlias: selectedTables[0]?.alias || '',
+      columnName: '',
+      filterKind: 'field',
+      operator: '=',
+      required: false,
+    }]);
+  };
+
+  const update = (i: number, patch: any) => {
+    const arr = [...runtimeFilters];
+    arr[i] = { ...arr[i], ...patch };
+    setRuntimeFilters(arr);
+  };
+
+  return (
+    <div className="space-y-8 animate-in fade-in slide-in-from-right-4 duration-500">
+      <div>
+        <h2 className="text-2xl font-extrabold mb-1 text-foreground tracking-tight flex items-center gap-2">
+          <SlidersHorizontal size={22} className="text-primary" /> Runtime Filters
+        </h2>
+        <p className="text-muted-foreground font-medium">
+          Tentukan filter interaktif yang muncul saat pengguna menjalankan report ini.
+          Filter ini tidak mengubah query — nilai diisi pengguna setiap kali report dijalankan.
+        </p>
+      </div>
+
+      {/* Kind legend */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {FILTER_KIND_OPTIONS.map(k => (
+          <div key={k.value} className="flex items-start gap-3 p-3 bg-muted/30 border border-border rounded-xl">
+            <div className="p-2 bg-primary/10 rounded-lg text-primary shrink-0"><k.icon size={16} /></div>
+            <div>
+              <p className="text-xs font-bold text-foreground">{k.label}</p>
+              <p className="text-xs text-muted-foreground mt-0.5">{k.desc}</p>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="space-y-3">
+        {runtimeFilters.length === 0 && (
+          <div className="text-center py-12 border-2 border-dashed border-border rounded-xl bg-muted/20">
+            <SlidersHorizontal size={40} className="mx-auto mb-4 text-muted-foreground/40" />
+            <p className="text-muted-foreground font-medium">Belum ada runtime filter. Report akan langsung berjalan tanpa filter interaktif.</p>
+          </div>
+        )}
+
+        {runtimeFilters.map((rf: any, i: number) => {
+          const selectedTable = selectedTables.find((t: any) => t.alias === rf.tableAlias);
+          const tableName = selectedTable?.tableName;
+          return (
+            <div key={rf.id} className="p-5 bg-card border border-border rounded-xl shadow-sm hover:border-primary/30 transition-colors space-y-4">
+              {/* Row 1: Label + Kind */}
+              <div className="flex flex-wrap items-start gap-4">
+                <div className="flex-1 min-w-[200px]">
+                  <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-1.5">Label yang ditampilkan ke pengguna</label>
+                  <input
+                    value={rf.label}
+                    onChange={e => update(i, { label: e.target.value })}
+                    placeholder="cth: Periode GRPO, Status, Gudang..."
+                    className="w-full bg-card border-2 border-input focus:border-primary rounded-lg px-3 py-2 text-sm font-semibold focus:outline-none shadow-sm"
+                  />
+                </div>
+                <div className="min-w-[180px]">
+                  <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-1.5">Tipe Filter</label>
+                  <div className="flex rounded-lg border border-border overflow-hidden">
+                    {FILTER_KIND_OPTIONS.map(k => (
+                      <button
+                        key={k.value}
+                        onClick={() => update(i, { filterKind: k.value })}
+                        title={k.label}
+                        className={`flex-1 flex items-center justify-center p-2.5 text-xs font-semibold transition-colors ${rf.filterKind === k.value ? 'bg-primary text-primary-foreground' : 'bg-background text-muted-foreground hover:bg-muted'}`}
+                      >
+                        <k.icon size={14} className="mr-1" />{k.label.split(' ')[0]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 self-end pb-0.5">
+                  <button
+                    onClick={() => update(i, { required: !rf.required })}
+                    title={rf.required ? 'Wajib diisi' : 'Opsional'}
+                    className={`flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border rounded-lg transition-colors ${rf.required ? 'border-amber-400 bg-amber-50 text-amber-700' : 'border-border text-muted-foreground hover:bg-muted'}`}
+                  >
+                    <ToggleLeft size={14} /> {rf.required ? 'Wajib' : 'Opsional'}
+                  </button>
+                  <button onClick={() => setRuntimeFilters(runtimeFilters.filter((_: any, idx: number) => idx !== i))} className="p-2 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-lg transition-colors">
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Row 2: Table.Column + Operator (for field kind) */}
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Tabel</label>
+                  <select value={rf.tableAlias} onChange={e => update(i, { tableAlias: e.target.value, columnName: '' })}
+                    className="bg-muted/50 border border-input rounded-lg px-3 py-2 text-sm font-mono font-bold focus:outline-none focus:ring-2 focus:ring-primary">
+                    {selectedTables.map((t: any) => <option key={t.alias} value={t.alias}>{t.alias} ({t.tableName})</option>)}
+                  </select>
+                </div>
+                <span className="text-muted-foreground font-bold self-end pb-2">.</span>
+                <div className="flex flex-col gap-1 flex-1 min-w-[150px]">
+                  <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Kolom</label>
+                  <ColumnSelect
+                    tableName={tableName}
+                    value={rf.columnName}
+                    onChange={(e: any) => update(i, { columnName: e.target.value })}
+                    className="bg-muted/50 border border-input rounded-lg px-3 py-2 text-sm font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
+                  />
+                </div>
+                {rf.filterKind === 'field' && (
+                  <div className="flex flex-col gap-1">
+                    <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Operator</label>
+                    <select value={rf.operator || '='} onChange={e => update(i, { operator: e.target.value })}
+                      className="bg-primary/10 text-primary border-none rounded-lg px-3 py-2 text-sm font-extrabold focus:outline-none focus:ring-2 focus:ring-primary/50">
+                      {FIELD_OPERATORS.map(op => <option key={op} value={op}>{op}</option>)}
+                    </select>
+                  </div>
+                )}
+                {/* Visual preview of how this filter will appear */}
+                <div className="self-end pb-1 ml-auto text-xs text-muted-foreground italic border border-dashed border-border rounded-lg px-3 py-2 bg-muted/20">
+                  {rf.filterKind === 'field' && <span>Pengguna mengisi nilai untuk <strong>{rf.label || 'filter ini'}</strong></span>}
+                  {rf.filterKind === 'date-range' && <span>Pengguna pilih rentang tanggal untuk <strong>{rf.label || 'filter ini'}</strong></span>}
+                  {rf.filterKind === 'month-year' && <span>Pengguna pilih bulan & tahun untuk <strong>{rf.label || 'filter ini'}</strong></span>}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <button onClick={addFilter} className="flex items-center gap-2 text-sm font-bold text-primary hover:text-primary-foreground border-2 border-dashed border-primary/40 p-4 rounded-xl w-full justify-center bg-primary/5 hover:bg-primary transition-all duration-300 shadow-sm">
+        <Plus size={18} /> Tambah Runtime Filter
       </button>
     </div>
   );

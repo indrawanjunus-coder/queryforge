@@ -11,6 +11,7 @@ export const reportsTable = pgTable("reports", {
   fields: jsonb("fields").notNull().$type<ReportField[]>().default([]),
   formulas: jsonb("formulas").notNull().$type<ReportFormula[]>().default([]),
   filters: jsonb("filters").notNull().$type<ReportFilter[]>().default([]),
+  runtimeFilters: jsonb("runtime_filters").notNull().$type<ReportRuntimeFilter[]>().default([]),
   sortBy: text("sort_by"),
   sortDir: text("sort_dir"),
   limitRows: integer("limit_rows"),
@@ -67,4 +68,15 @@ export interface ReportFilter {
   columnName: string;
   operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "LIKE" | "IN" | "IS NULL" | "IS NOT NULL";
   value: string | null;
+}
+
+export type ReportRuntimeFilterKind = "field" | "date-range" | "month-year";
+export interface ReportRuntimeFilter {
+  id: string;
+  label: string;
+  tableAlias: string;
+  columnName: string;
+  filterKind: ReportRuntimeFilterKind;
+  operator?: "=" | "!=" | ">" | "<" | ">=" | "<=" | "LIKE" | "IN";
+  required?: boolean;
 }

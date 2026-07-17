@@ -88,6 +88,7 @@ router.post("/", requireAuth, canManage, async (req, res): Promise<void> => {
     tables: (d.tables ?? []) as any, joins: (d.joins ?? []) as any,
     fields: (d.fields ?? []) as any, formulas: (d.formulas ?? []) as any,
     filters: (d.filters ?? []) as any,
+    runtimeFilters: ((d as any).runtimeFilters ?? []) as any,
     sortBy: d.sortBy ?? null, sortDir: d.sortDir ?? null, limitRows: d.limitRows ?? null,
   }).returning();
   await logActivity({ req, action: "CREATE_REPORT", category: "report", entityType: "report", entityId: report.id, entityName: report.name });
@@ -106,6 +107,7 @@ router.put("/:id", requireAuth, canManage, async (req, res): Promise<void> => {
     tables: (d.tables ?? []) as any, joins: (d.joins ?? []) as any,
     fields: (d.fields ?? []) as any, formulas: (d.formulas ?? []) as any,
     filters: (d.filters ?? []) as any,
+    runtimeFilters: ((d as any).runtimeFilters ?? []) as any,
     sortBy: d.sortBy ?? null, sortDir: d.sortDir ?? null, limitRows: d.limitRows ?? null,
     updatedAt: new Date(),
   }).where(eq(reportsTable.id, paramsParsed.data.id)).returning();
@@ -149,6 +151,10 @@ router.post("/:id/run", requireAuth, async (req, res): Promise<void> => {
     dateYear:    options.dateYear          as number | undefined,
   };
 
+  const runtimeFilterValues = Array.isArray(options.runtimeFilterValues)
+    ? options.runtimeFilterValues
+    : undefined;
+
   const startMs = Date.now();
   const client  = await pool.connect();
   let rowCount = 0, executionMs = 0;
@@ -167,7 +173,7 @@ router.post("/:id/run", requireAuth, async (req, res): Promise<void> => {
         sortDir:   report.sortDir,
         limitRows: report.limitRows,
       },
-      limit, offset, dateFilter
+      limit, offset, dateFilter, runtimeFilterValues
     );
     const result = await client.query(sql);
     executionMs = Date.now() - startMs;

@@ -97,6 +97,16 @@ export const ListReportsResponse = zod.array(ListReportsResponseItem)
 
 
 
+const RuntimeFilterSchema = zod.array(zod.object({
+  "id": zod.string(),
+  "label": zod.string(),
+  "tableAlias": zod.string(),
+  "columnName": zod.string(),
+  "filterKind": zod.enum(['field', 'date-range', 'month-year']),
+  "operator": zod.enum(['=', '!=', '>', '<', '>=', '<=', 'LIKE', 'IN']).optional(),
+  "required": zod.boolean().optional()
+})).optional()
+
 export const CreateReportBody = zod.object({
   "name": zod.string().min(1),
   "description": zod.string().nullish(),
@@ -130,6 +140,7 @@ export const CreateReportBody = zod.object({
   "operator": zod.enum(['=', '!=', '>', '<', '>=', '<=', 'LIKE', 'IN', 'IS NULL', 'IS NOT NULL']),
   "value": zod.string().nullable()
 })).optional(),
+  "runtimeFilters": RuntimeFilterSchema,
   "sortBy": zod.string().nullish(),
   "sortDir": zod.union([zod.literal('ASC'),zod.literal('DESC'),zod.literal(null)]).nullish(),
   "limitRows": zod.number().nullish()
@@ -318,6 +329,7 @@ export const UpdateReportBody = zod.object({
   "operator": zod.enum(['=', '!=', '>', '<', '>=', '<=', 'LIKE', 'IN', 'IS NULL', 'IS NOT NULL']),
   "value": zod.string().nullable()
 })).optional(),
+  "runtimeFilters": RuntimeFilterSchema,
   "sortBy": zod.string().nullish(),
   "sortDir": zod.union([zod.literal('ASC'),zod.literal('DESC'),zod.literal(null)]).nullish(),
   "limitRows": zod.number().nullish()
