@@ -23,6 +23,7 @@ interface FolderConfig {
   last_row_count: number | null;
   created_at: string;
   fileCount: number;
+  notify_on_sync: boolean;
 }
 
 interface FolderFile { name: string; size: number; mtime: string; }
@@ -141,6 +142,7 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
     auto_sync_on_upload:   folder.auto_sync_on_upload,
     cron_enabled:          folder.cron_enabled,
     cron_interval_minutes: folder.cron_interval_minutes,
+    notify_on_sync:        folder.notify_on_sync,
   });
   const [savingCfg, setSavingCfg] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -347,6 +349,18 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
               <button onClick={() => setCfg(p => ({ ...p, auto_sync_on_upload: !p.auto_sync_on_upload }))}
                 className={`w-10 h-5 rounded-full transition-colors relative shrink-0 ${cfg.auto_sync_on_upload ? 'bg-emerald-500' : 'bg-muted-foreground/30'}`}>
                 <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${cfg.auto_sync_on_upload ? 'left-5' : 'left-0.5'}`} />
+              </button>
+            </div>
+
+            {/* Email notification toggle */}
+            <div className="flex items-center justify-between gap-3 p-3 bg-card rounded-lg border border-border">
+              <div>
+                <p className="text-sm font-semibold">Notifikasi Email</p>
+                <p className="text-xs text-muted-foreground">Kirim email ke admin setelah setiap sync</p>
+              </div>
+              <button onClick={() => setCfg(p => ({ ...p, notify_on_sync: !p.notify_on_sync }))}
+                className={`w-10 h-5 rounded-full transition-colors relative shrink-0 ${cfg.notify_on_sync ? 'bg-sky-500' : 'bg-muted-foreground/30'}`}>
+                <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${cfg.notify_on_sync ? 'left-5' : 'left-0.5'}`} />
               </button>
             </div>
           </div>

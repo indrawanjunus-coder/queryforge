@@ -8,6 +8,7 @@ import { logActivity } from "../lib/activityLogger";
 import {
   UPLOADS_DIR, ensureTableFolder, listFolderFiles, syncTableFromFolder,
 } from "../lib/folderSync";
+import { sendSyncNotification } from "../lib/emailService";
 
 const router    = Router();
 const adminOnly = requireRole("Admin");
@@ -176,8 +177,8 @@ router.post("/:tableName/upload", requireAuth, adminOnly,
       });
 
       // Auto-sync if enabled
-      const cfgRow = await pool.query<{ sync_mode: string; auto_sync_on_upload: boolean; enabled: boolean }>(
-        `SELECT sync_mode, auto_sync_on_upload, enabled FROM table_sync_config WHERE table_name=$1`,
+      const cfgRow = await pool.query<{ sync_mode: string; auto_sync_on_upload: boolean; enabled: boolean; notify_on_sync: boolean }>(
+        `SELECT sync_mode, auto_sync_on_upload, enabled, notify_on_sync FROM table_sync_config WHERE table_name=$1`,
         [tbl]
       );
       let autoSync: object | null = null;
@@ -190,6 +191,13 @@ router.post("/:tableName/upload", requireAuth, adminOnly,
             req, action: "SYNC_TABLE", category: "database",
             entityType: "table", entityName: tbl,
             details: { file: syncResult.file, inserted: syncResult.inserted, mode, trigger: "auto" },
+          });
+        }
+        if (cfgRow.rows[0]?.notify_on_sync) {
+          void sendSyncNotification({
+            tableName: tbl, ok: syncResult.ok,
+            inserted: syncResult.inserted, deleted: syncResult.deleted,
+            file: syncResult.file, trigger: "auto", error: syncResult.error,
           });
         }
       }
@@ -248,7 +256,7 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
   } catch (err: any) {
     handleErr(res, err); return;
   }
-  const { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes } = req.body ?? {};
+  const { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes, notify_on_sync } = req.body ?? {};
   // Whitelist sync_mode values
   if (sync_mode !== undefined && !["replace", "append"].includes(sync_mode)) {
     res.status(400).json({ error: "sync_mode harus 'replace' atau 'append'" }); return;
@@ -270,6 +278,7 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
        SET enabled=$1, sync_mode=$2, auto_sync_on_upload=$3,
            cron_enabled=$4, cron_interval_minutes=$5,
            next_sync_at=${nextSyncExpr},
+           notify_on_sync=$7,
            updated_at=NOW()
        WHERE table_name=$6`,
       [
@@ -279,12 +288,13 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
         cronOn,
         intervalMinutes,
         tbl,
+        notify_on_sync !== undefined ? Boolean(notify_on_sync) : false,
       ]
     );
     await logActivity({
       req, action: "UPDATE_FOLDER_CONFIG", category: "database",
       entityType: "table", entityName: tbl,
-      details: { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes },
+      details: { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes, notify_on_sync },
     });
     res.json({ ok: true });
   } catch (err: any) {
@@ -297,8 +307,8 @@ router.post("/:tableName/sync", requireAuth, adminOnly, async (req, res) => {
   const tbl = str(req.params.tableName);
   try {
     assertTableName(tbl);
-    const cfgRow = await pool.query<{ sync_mode: string }>(
-      `SELECT sync_mode FROM table_sync_config WHERE table_name=$1`,
+    const cfgRow = await pool.query<{ sync_mode: string; notify_on_sync: boolean }>(
+      `SELECT sync_mode, notify_on_sync FROM table_sync_config WHERE table_name=$1`,
       [tbl]
     );
     if (!cfgRow.rows[0]) {
@@ -312,6 +322,14 @@ router.post("/:tableName/sync", requireAuth, adminOnly, async (req, res) => {
         req, action: "SYNC_TABLE", category: "database",
         entityType: "table", entityName: tbl,
         details: { file: result.file, inserted: result.inserted, mode, trigger: "manual" },
+      });
+    }
+
+    if (cfgRow.rows[0]?.notify_on_sync) {
+      void sendSyncNotification({
+        tableName: tbl, ok: result.ok,
+        inserted: result.inserted, deleted: result.deleted,
+        file: result.file, trigger: "manual", error: result.error,
       });
     }
 

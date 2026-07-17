@@ -2,7 +2,9 @@ import app from "./app";
 import { logger } from "./lib/logger";
 import { initFolderSync, startScheduler } from "./lib/folderSync";
 import { logActivity } from "./lib/activityLogger";
+import { sendSyncNotification } from "./lib/emailService";
 import { initPemasukanBahanBaku } from "./lib/seedPemasukanBahanBaku";
+import { pool } from "@workspace/db";
 
 const rawPort = process.env["PORT"];
 
@@ -37,6 +39,22 @@ Promise.all([initFolderSync(), initPemasukanBahanBaku()])
           error: result.error ?? null,
         },
       });
+      // Send email notification if enabled for this folder
+      try {
+        const cfgRow = await pool.query<{ notify_on_sync: boolean }>(
+          `SELECT notify_on_sync FROM table_sync_config WHERE table_name=$1`,
+          [tableName]
+        );
+        if (cfgRow.rows[0]?.notify_on_sync) {
+          await sendSyncNotification({
+            tableName, ok: result.ok,
+            inserted: result.inserted, deleted: result.deleted,
+            file: result.file, trigger: "scheduled", error: result.error,
+          });
+        }
+      } catch {
+        // Never let notification failure affect the scheduler
+      }
     });
 
     app.listen(port, (err) => {

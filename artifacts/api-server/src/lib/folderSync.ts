@@ -91,6 +91,11 @@ export async function initFolderSync(): Promise<void> {
       ADD COLUMN IF NOT EXISTS cron_interval_minutes INTEGER  NOT NULL DEFAULT 60,
       ADD COLUMN IF NOT EXISTS next_sync_at          TIMESTAMPTZ
   `);
+  // Add email notification column (safe to re-run)
+  await pool.query(`
+    ALTER TABLE table_sync_config
+      ADD COLUMN IF NOT EXISTS notify_on_sync BOOLEAN NOT NULL DEFAULT false
+  `);
 }
 
 /**
