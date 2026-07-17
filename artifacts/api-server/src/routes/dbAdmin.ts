@@ -6,6 +6,7 @@ import { randomUUID } from "crypto";
 import { pool } from "@workspace/db";
 import { requireAuth, requireRole } from "../middleware/requireAuth";
 import { logActivity } from "../lib/activityLogger";
+import { registerTableFolder } from "../lib/folderSync";
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
@@ -230,6 +231,9 @@ router.post("/create-from-data", requireAuth, adminOnly, async (req, res) => {
       entityType: "table", entityName: tbl,
       details: { inserted, columns: activeCols.length },
     });
+
+    // Auto-register folder for the new table (fire-and-forget)
+    registerTableFolder(tbl).catch(e => console.error("[folderSync] registerTableFolder failed:", e));
 
     res.json({ ok: true, tableName: tbl, inserted });
   } catch (err: any) {

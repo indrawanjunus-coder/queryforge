@@ -49,6 +49,12 @@ const ACTION_LABELS: Record<string, string> = {
   CREATE_TABLE: "Buat Tabel", DROP_TABLE: "Hapus Tabel",
   ADD_COLUMN: "Tambah Kolom", DROP_COLUMN: "Hapus Kolom", IMPORT_CSV: "Import CSV",
   IMPORT_FILE_AS_TABLE: "Import File → Tabel",
+  SYNC_TABLE: "Sync Tabel",
+  UPLOAD_FILE: "Upload File",
+  DELETE_FILE: "Hapus File",
+  ENABLE_FOLDER: "Aktifkan Folder",
+  DISABLE_FOLDER: "Nonaktifkan Folder",
+  UPDATE_FOLDER_CONFIG: "Ubah Konfigurasi Folder",
   UPDATE_SMTP_SETTINGS: "Ubah SMTP", TEST_SMTP: "Test SMTP",
 };
 
@@ -71,6 +77,12 @@ const ACTION_COLOR: Record<string, string> = {
   DROP_COLUMN: "bg-red-100 text-red-700",
   IMPORT_CSV: "bg-cyan-100 text-cyan-700",
   IMPORT_FILE_AS_TABLE: "bg-cyan-100 text-cyan-700",
+  SYNC_TABLE:           "bg-teal-100 text-teal-700",
+  UPLOAD_FILE:          "bg-sky-100 text-sky-700",
+  DELETE_FILE:          "bg-red-100 text-red-700",
+  ENABLE_FOLDER:        "bg-emerald-100 text-emerald-700",
+  DISABLE_FOLDER:       "bg-gray-100 text-gray-600",
+  UPDATE_FOLDER_CONFIG: "bg-violet-100 text-violet-700",
   UPDATE_SMTP_SETTINGS: "bg-orange-100 text-orange-700",
   TEST_SMTP: "bg-yellow-100 text-yellow-700",
 };

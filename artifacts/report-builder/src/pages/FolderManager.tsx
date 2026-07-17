@@ -1,0 +1,542 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  FolderOpen, FolderPlus, Upload, Trash2, RefreshCcw, Loader2,
+  ChevronDown, ChevronRight, FileSpreadsheet, FileText, Settings2,
+  CheckCircle, AlertTriangle, Play, X, Clock, Database,
+} from 'lucide-react';
+import { toast } from 'sonner';
+
+const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
+
+/* ── Types ───────────────────────────────────────────────────────────────── */
+interface FolderConfig {
+  id: number;
+  table_name: string;
+  enabled: boolean;
+  sync_mode: 'replace' | 'append';
+  auto_sync_on_upload: boolean;
+  last_synced_at: string | null;
+  last_file: string | null;
+  last_row_count: number | null;
+  created_at: string;
+  fileCount: number;
+}
+
+interface FolderFile { name: string; size: number; mtime: string; }
+
+/* ── Helpers ─────────────────────────────────────────────────────────────── */
+async function api(method: string, path: string, body?: any) {
+  const r = await fetch(`${BASE}/api${path}`, {
+    method, credentials: 'include',
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error ?? 'Terjadi kesalahan');
+  return d;
+}
+
+function fmtBytes(b: number) {
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function fmtDate(iso: string) {
+  return new Date(iso).toLocaleString('id-ID', {
+    day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit',
+  });
+}
+
+function fileIcon(name: string) {
+  const ext = name.split('.').pop()?.toLowerCase() ?? '';
+  if (['xlsx', 'xls', 'ods'].includes(ext)) return FileSpreadsheet;
+  return FileText;
+}
+
+/* ── EnableFolderModal ───────────────────────────────────────────────────── */
+function EnableFolderModal({ onClose, onSuccess }: { onClose: () => void; onSuccess: () => void }) {
+  const [tables, setTables] = useState<string[]>([]);
+  const [selected, setSelected] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    api('GET', '/folders/available-tables')
+      .then(setTables).catch(e => toast.error(e.message))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const handleEnable = async () => {
+    if (!selected) return;
+    setSaving(true);
+    try {
+      await api('POST', '/folders', { tableName: selected });
+      toast.success(`Folder untuk "${selected}" berhasil diaktifkan`);
+      onSuccess();
+    } catch (e: any) { toast.error(e.message); }
+    finally { setSaving(false); }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4"
+      onClick={e => e.target === e.currentTarget && onClose()}>
+      <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-md">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-border">
+          <h2 className="font-bold text-base flex items-center gap-2">
+            <FolderPlus size={18} className="text-primary" /> Aktifkan Folder untuk Tabel
+          </h2>
+          <button onClick={onClose} className="text-muted-foreground hover:text-foreground"><X size={18} /></button>
+        </div>
+        <div className="p-6 space-y-4">
+          <p className="text-sm text-muted-foreground">
+            Pilih tabel yang ingin diaktifkan foldernya. Setelah aktif, admin bisa upload file CSV/Excel ke folder tabel tersebut.
+          </p>
+          {loading ? (
+            <div className="flex justify-center py-4"><Loader2 className="animate-spin text-primary" /></div>
+          ) : tables.length === 0 ? (
+            <p className="text-sm text-muted-foreground italic text-center py-4">
+              Semua tabel sudah memiliki folder aktif
+            </p>
+          ) : (
+            <select value={selected} onChange={e => setSelected(e.target.value)}
+              className="w-full px-3 py-2 border border-border rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-primary/40 bg-card">
+              <option value="">— Pilih tabel —</option>
+              {tables.map(t => <option key={t} value={t}>{t}</option>)}
+            </select>
+          )}
+        </div>
+        <div className="flex justify-end gap-2 px-6 py-4 border-t border-border">
+          <button onClick={onClose} className="px-4 py-2 text-sm border border-border rounded-lg hover:bg-muted">Batal</button>
+          <button onClick={handleEnable} disabled={!selected || saving || tables.length === 0}
+            className="px-4 py-2 text-sm font-semibold bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 disabled:opacity-60 flex items-center gap-2">
+            {saving ? <><Loader2 size={13} className="animate-spin" />Mengaktifkan…</> : <><FolderPlus size={13} />Aktifkan Folder</>}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── FolderCard ──────────────────────────────────────────────────────────── */
+interface FolderCardProps {
+  folder: FolderConfig;
+  onRefresh: () => void;
+}
+
+function FolderCard({ folder, onRefresh }: FolderCardProps) {
+  const [expanded, setExpanded]     = useState(false);
+  const [files, setFiles]           = useState<FolderFile[]>([]);
+  const [filesLoading, setFilesLoading] = useState(false);
+  const [syncing, setSyncing]       = useState(false);
+  const [uploading, setUploading]   = useState(false);
+  const [configOpen, setConfigOpen] = useState(false);
+  const [cfg, setCfg] = useState({
+    enabled:             folder.enabled,
+    sync_mode:           folder.sync_mode,
+    auto_sync_on_upload: folder.auto_sync_on_upload,
+  });
+  const [savingCfg, setSavingCfg] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const loadFiles = useCallback(async () => {
+    setFilesLoading(true);
+    try {
+      setFiles(await api('GET', `/folders/${folder.table_name}/files`));
+    } catch (e: any) { toast.error(e.message); }
+    finally { setFilesLoading(false); }
+  }, [folder.table_name]);
+
+  useEffect(() => {
+    if (expanded) loadFiles();
+  }, [expanded, loadFiles]);
+
+  const handleUpload = async (f: File) => {
+    const ext = f.name.split('.').pop()?.toLowerCase() ?? '';
+    if (!['csv', 'xlsx', 'xls', 'ods', 'tsv', 'txt'].includes(ext)) {
+      toast.error('Format tidak didukung. Gunakan CSV atau Excel.'); return;
+    }
+    setUploading(true);
+    try {
+      const fd = new FormData(); fd.append('file', f);
+      const r = await fetch(`${BASE}/api/folders/${folder.table_name}/upload`, {
+        method: 'POST', credentials: 'include', body: fd,
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error ?? 'Upload gagal');
+
+      toast.success(`File "${f.name}" berhasil diupload`);
+      if (d.autoSync?.ok) {
+        toast.success(`Auto-sync: ${d.autoSync.inserted.toLocaleString()} baris diperbarui`, { duration: 4000 });
+      } else if (d.autoSync && !d.autoSync.ok) {
+        toast.warning(`Upload berhasil, auto-sync gagal: ${d.autoSync.error}`);
+      }
+      loadFiles(); onRefresh();
+    } catch (e: any) { toast.error(e.message); }
+    finally { setUploading(false); if (fileRef.current) fileRef.current.value = ''; }
+  };
+
+  const handleDelete = async (filename: string) => {
+    if (!confirm(`Hapus file "${filename}"?`)) return;
+    try {
+      await api('DELETE', `/folders/${folder.table_name}/${encodeURIComponent(filename)}`);
+      toast.success('File dihapus');
+      loadFiles(); onRefresh();
+    } catch (e: any) { toast.error(e.message); }
+  };
+
+  const handleSync = async () => {
+    setSyncing(true);
+    try {
+      const r = await api('POST', `/folders/${folder.table_name}/sync`);
+      if (r.ok) {
+        toast.success(`Sync berhasil — ${r.inserted.toLocaleString()} baris dari "${r.file}"`);
+        onRefresh();
+      } else {
+        toast.error(`Sync gagal: ${r.error}`);
+      }
+    } catch (e: any) { toast.error(e.message); }
+    finally { setSyncing(false); }
+  };
+
+  const handleSaveCfg = async () => {
+    setSavingCfg(true);
+    try {
+      await api('PUT', `/folders/${folder.table_name}/config`, cfg);
+      toast.success('Konfigurasi disimpan');
+      setConfigOpen(false); onRefresh();
+    } catch (e: any) { toast.error(e.message); }
+    finally { setSavingCfg(false); }
+  };
+
+  const handleDeactivate = async () => {
+    if (!confirm(`Nonaktifkan folder untuk tabel "${folder.table_name}"? File yang sudah ada tidak akan dihapus.`)) return;
+    try {
+      await api('DELETE', `/folders/${folder.table_name}`);
+      toast.success('Folder dinonaktifkan');
+      onRefresh();
+    } catch (e: any) { toast.error(e.message); }
+  };
+
+  const syncModeColor = folder.sync_mode === 'replace'
+    ? 'bg-orange-100 text-orange-700'
+    : 'bg-blue-100 text-blue-700';
+
+  return (
+    <div className="bg-card border border-border rounded-xl shadow-sm overflow-hidden">
+      {/* ── Card header ── */}
+      <div className="flex items-center gap-3 px-5 py-4">
+        <button onClick={() => setExpanded(p => !p)}
+          className="flex items-center gap-3 flex-1 min-w-0 text-left group">
+          <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+            folder.enabled ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'
+          }`}>
+            <FolderOpen size={20} />
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-bold text-sm font-mono text-foreground">{folder.table_name}</span>
+              {!folder.enabled && (
+                <span className="text-[10px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded font-medium">Nonaktif</span>
+              )}
+              <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold uppercase ${syncModeColor}`}>
+                {folder.sync_mode}
+              </span>
+              {folder.auto_sync_on_upload && folder.enabled && (
+                <span className="text-[10px] bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded font-semibold">
+                  Auto-sync
+                </span>
+              )}
+            </div>
+            <div className="text-xs text-muted-foreground mt-0.5 flex items-center gap-3 flex-wrap">
+              <span className="flex items-center gap-1">
+                <FileText size={11} /> {folder.fileCount} file
+              </span>
+              {folder.last_synced_at && (
+                <span className="flex items-center gap-1">
+                  <Clock size={11} />
+                  Sync terakhir: {fmtDate(folder.last_synced_at)}
+                  {folder.last_row_count != null && ` · ${folder.last_row_count.toLocaleString()} baris`}
+                </span>
+              )}
+              {!folder.last_synced_at && (
+                <span className="text-amber-600 flex items-center gap-1"><AlertTriangle size={11} /> Belum pernah sync</span>
+              )}
+            </div>
+          </div>
+          {expanded ? <ChevronDown size={16} className="text-muted-foreground shrink-0" /> : <ChevronRight size={16} className="text-muted-foreground shrink-0" />}
+        </button>
+
+        {/* Actions */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button onClick={handleSync} disabled={syncing || !folder.enabled}
+            title="Sync Sekarang"
+            className="flex items-center gap-1.5 text-xs px-3 py-1.5 bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 disabled:opacity-50 transition-colors font-semibold shadow-sm">
+            {syncing ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
+            Sync
+          </button>
+          <button onClick={() => { setConfigOpen(p => !p); setExpanded(true); }}
+            title="Konfigurasi"
+            className={`p-2 rounded-lg border transition-colors ${configOpen ? 'bg-primary/10 border-primary/30 text-primary' : 'border-border hover:bg-muted text-muted-foreground'}`}>
+            <Settings2 size={15} />
+          </button>
+        </div>
+      </div>
+
+      {/* ── Config panel ── */}
+      {configOpen && (
+        <div className="border-t border-border bg-muted/20 px-5 py-4 space-y-4">
+          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Konfigurasi Sinkronisasi</p>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            {/* Enabled toggle */}
+            <div className="flex items-center justify-between gap-3 p-3 bg-card rounded-lg border border-border">
+              <div>
+                <p className="text-sm font-semibold">Folder Aktif</p>
+                <p className="text-xs text-muted-foreground">Aktifkan/nonaktifkan folder ini</p>
+              </div>
+              <button onClick={() => setCfg(p => ({ ...p, enabled: !p.enabled }))}
+                className={`w-10 h-5 rounded-full transition-colors relative shrink-0 ${cfg.enabled ? 'bg-primary' : 'bg-muted-foreground/30'}`}>
+                <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${cfg.enabled ? 'left-5' : 'left-0.5'}`} />
+              </button>
+            </div>
+
+            {/* Sync mode */}
+            <div className="p-3 bg-card rounded-lg border border-border">
+              <p className="text-sm font-semibold mb-2">Mode Sync</p>
+              <div className="flex gap-2">
+                {(['replace', 'append'] as const).map(m => (
+                  <button key={m} onClick={() => setCfg(p => ({ ...p, sync_mode: m }))}
+                    className={`flex-1 text-xs py-1.5 rounded-md border font-semibold transition-colors capitalize ${
+                      cfg.sync_mode === m
+                        ? m === 'replace' ? 'bg-orange-100 border-orange-300 text-orange-700' : 'bg-blue-100 border-blue-300 text-blue-700'
+                        : 'border-border text-muted-foreground hover:bg-muted'
+                    }`}>
+                    {m === 'replace' ? '🔄 Replace' : '➕ Append'}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[10px] text-muted-foreground mt-1.5">
+                {cfg.sync_mode === 'replace' ? 'Hapus semua data lama lalu insert dari file terbaru' : 'Tambahkan baris dari file terbaru ke data yang ada'}
+              </p>
+            </div>
+
+            {/* Auto-sync toggle */}
+            <div className="flex items-center justify-between gap-3 p-3 bg-card rounded-lg border border-border">
+              <div>
+                <p className="text-sm font-semibold">Auto-Sync saat Upload</p>
+                <p className="text-xs text-muted-foreground">Langsung sync setelah file diupload</p>
+              </div>
+              <button onClick={() => setCfg(p => ({ ...p, auto_sync_on_upload: !p.auto_sync_on_upload }))}
+                className={`w-10 h-5 rounded-full transition-colors relative shrink-0 ${cfg.auto_sync_on_upload ? 'bg-emerald-500' : 'bg-muted-foreground/30'}`}>
+                <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${cfg.auto_sync_on_upload ? 'left-5' : 'left-0.5'}`} />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-1">
+            <button onClick={handleDeactivate}
+              className="text-xs text-destructive hover:underline">
+              Nonaktifkan & hapus konfigurasi
+            </button>
+            <div className="flex gap-2">
+              <button onClick={() => setConfigOpen(false)}
+                className="px-3 py-1.5 text-xs border border-border rounded-lg hover:bg-muted">Batal</button>
+              <button onClick={handleSaveCfg} disabled={savingCfg}
+                className="px-3 py-1.5 text-xs font-semibold bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 disabled:opacity-60 flex items-center gap-1.5">
+                {savingCfg ? <><Loader2 size={11} className="animate-spin" />Menyimpan…</> : <><CheckCircle size={11} />Simpan</>}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── File list ── */}
+      {expanded && (
+        <div className="border-t border-border">
+          {/* Upload bar */}
+          <div className="px-5 py-3 flex items-center justify-between gap-3 bg-muted/10">
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+              File di Folder ({files.length})
+            </p>
+            <div className="flex items-center gap-2">
+              <button onClick={loadFiles} disabled={filesLoading} title="Refresh"
+                className="p-1.5 rounded-md border border-border hover:bg-muted transition-colors text-muted-foreground">
+                <RefreshCcw size={13} className={filesLoading ? 'animate-spin' : ''} />
+              </button>
+              <button
+                onClick={() => fileRef.current?.click()}
+                disabled={uploading || !folder.enabled}
+                className="flex items-center gap-1.5 text-xs px-3 py-1.5 border border-primary/40 text-primary bg-primary/5 rounded-lg hover:bg-primary/10 disabled:opacity-50 transition-colors font-semibold">
+                {uploading ? <><Loader2 size={12} className="animate-spin" />Mengupload…</> : <><Upload size={12} />Upload File</>}
+              </button>
+              <input ref={fileRef} type="file"
+                accept=".csv,.xlsx,.xls,.ods,.tsv,.txt"
+                className="hidden"
+                onChange={e => { const f = e.target.files?.[0]; if (f) handleUpload(f); e.target.value = ''; }} />
+            </div>
+          </div>
+
+          {filesLoading ? (
+            <div className="flex justify-center py-8"><Loader2 className="animate-spin text-primary" /></div>
+          ) : files.length === 0 ? (
+            <div className="text-center py-10 text-muted-foreground">
+              <FolderOpen size={32} className="mx-auto mb-2 opacity-30" />
+              <p className="text-sm">Folder masih kosong</p>
+              <p className="text-xs mt-1">Upload file CSV atau Excel untuk mulai</p>
+            </div>
+          ) : (
+            <div className="divide-y divide-border">
+              {files.map((f, i) => {
+                const Icon = fileIcon(f.name);
+                const isLatest = i === 0;
+                return (
+                  <div key={f.name}
+                    className={`flex items-center gap-3 px-5 py-3 hover:bg-muted/20 transition-colors group ${isLatest ? 'bg-emerald-50/40' : ''}`}>
+                    <Icon size={16} className={isLatest ? 'text-emerald-600' : 'text-muted-foreground'} />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-mono text-foreground truncate max-w-[300px]" title={f.name}>{f.name}</span>
+                        {isLatest && (
+                          <span className="text-[10px] bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded font-semibold shrink-0">
+                            Terbaru
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-muted-foreground mt-0.5">
+                        {fmtBytes(f.size)} · {fmtDate(f.mtime)}
+                      </p>
+                    </div>
+                    <button onClick={() => handleDelete(f.name)}
+                      title="Hapus file"
+                      className="p-1.5 text-destructive/50 hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors opacity-0 group-hover:opacity-100">
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ════════════════════════════════════════════════════════════════════════════ */
+export default function FolderManager() {
+  const [folders, setFolders]       = useState<FolderConfig[]>([]);
+  const [loading, setLoading]       = useState(true);
+  const [showEnable, setShowEnable] = useState(false);
+  const [search, setSearch]         = useState('');
+
+  const loadFolders = useCallback(async () => {
+    setLoading(true);
+    try { setFolders(await api('GET', '/folders')); }
+    catch (e: any) { toast.error(e.message); }
+    finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => { loadFolders(); }, [loadFolders]);
+
+  const filtered = folders.filter(f =>
+    f.table_name.toLowerCase().includes(search.toLowerCase())
+  );
+
+  const totalFiles = folders.reduce((s, f) => s + f.fileCount, 0);
+  const synced     = folders.filter(f => f.last_synced_at).length;
+
+  return (
+    <div className="flex flex-col h-full overflow-hidden">
+      {/* Header */}
+      <div className="shrink-0 px-8 pt-8 pb-4 flex items-center justify-between">
+        <div>
+          <h1 className="text-3xl font-bold text-foreground tracking-tight flex items-center gap-3">
+            <FolderOpen className="text-primary" /> Folder Manager
+          </h1>
+          <p className="text-muted-foreground mt-1 text-sm">
+            Kelola folder upload per tabel dan konfigurasi auto-update data
+          </p>
+        </div>
+        <button onClick={() => setShowEnable(true)}
+          className="flex items-center gap-2 bg-primary text-primary-foreground px-4 py-2.5 rounded-lg font-semibold text-sm shadow hover:bg-primary/90 transition-all">
+          <FolderPlus size={16} /> Aktifkan Folder Baru
+        </button>
+      </div>
+
+      {/* Stats row */}
+      {!loading && folders.length > 0 && (
+        <div className="shrink-0 px-8 pb-4 grid grid-cols-3 gap-3">
+          {[
+            { label: 'Total Folder', value: folders.length, icon: FolderOpen, color: 'text-primary bg-primary/10' },
+            { label: 'Total File', value: totalFiles, icon: FileText, color: 'text-blue-600 bg-blue-50' },
+            { label: 'Sudah Pernah Sync', value: `${synced} / ${folders.length}`, icon: CheckCircle, color: 'text-emerald-600 bg-emerald-50' },
+          ].map(({ label, value, icon: Icon, color }) => (
+            <div key={label} className="bg-card border border-border rounded-xl p-4 flex items-center gap-3">
+              <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${color}`}>
+                <Icon size={18} />
+              </div>
+              <div>
+                <p className="text-xl font-bold text-foreground">{value}</p>
+                <p className="text-xs text-muted-foreground">{label}</p>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Search */}
+      {folders.length > 5 && (
+        <div className="shrink-0 px-8 pb-3">
+          <div className="relative max-w-sm">
+            <Database size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <input value={search} onChange={e => setSearch(e.target.value)}
+              placeholder="Cari nama tabel…"
+              className="w-full pl-9 pr-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/40" />
+          </div>
+        </div>
+      )}
+
+      {/* Folder list */}
+      <div className="flex-1 overflow-y-auto px-8 pb-8">
+        {loading ? (
+          <div className="flex justify-center py-20">
+            <Loader2 className="animate-spin text-primary w-8 h-8" />
+          </div>
+        ) : folders.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-20 text-center gap-4">
+            <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center">
+              <FolderOpen size={28} className="text-muted-foreground" />
+            </div>
+            <div>
+              <p className="text-lg font-bold text-foreground">Belum ada folder aktif</p>
+              <p className="text-sm text-muted-foreground mt-1">
+                Klik "Aktifkan Folder Baru" untuk mulai, atau import tabel baru dari Kelola Database.
+              </p>
+            </div>
+            <button onClick={() => setShowEnable(true)}
+              className="flex items-center gap-2 bg-primary text-primary-foreground px-5 py-2.5 rounded-lg font-semibold text-sm shadow hover:bg-primary/90">
+              <FolderPlus size={16} /> Aktifkan Folder Baru
+            </button>
+          </div>
+        ) : filtered.length === 0 ? (
+          <p className="text-center text-muted-foreground py-10">Tidak ada folder dengan nama "{search}"</p>
+        ) : (
+          <div className="space-y-3">
+            {filtered.map(folder => (
+              <FolderCard key={folder.table_name} folder={folder} onRefresh={loadFolders} />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Enable modal */}
+      {showEnable && (
+        <EnableFolderModal
+          onClose={() => setShowEnable(false)}
+          onSuccess={() => { setShowEnable(false); loadFolders(); }}
+        />
+      )}
+    </div>
+  );
+}

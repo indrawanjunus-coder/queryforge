@@ -1,0 +1,186 @@
+import * as fs from "fs";
+import * as path from "path";
+import { parse } from "csv-parse/sync";
+import * as XLSX from "xlsx";
+import { pool } from "@workspace/db";
+
+export const UPLOADS_DIR = path.join(process.cwd(), "uploads");
+
+/** Verify a resolved path stays inside the expected base directory. */
+function assertUnderBase(base: string, resolved: string): void {
+  if (resolved !== base && !resolved.startsWith(base + path.sep)) {
+    throw Object.assign(new Error("Path traversal detected"), { status: 400 });
+  }
+}
+
+/** Ensure uploads root + per-table subdirectory exist, return the dir path */
+export function ensureTableFolder(tableName: string): string {
+  const dir = path.resolve(UPLOADS_DIR, tableName);
+  assertUnderBase(UPLOADS_DIR, dir);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/** Parse CSV or XLSX buffer → { headers, rows } */
+export function parseFileBuffer(
+  buf: Buffer,
+  filename: string
+): { headers: string[]; rows: (string | null)[][] } {
+  const ext = filename.split(".").pop()?.toLowerCase() ?? "";
+  let rawRows: string[][];
+
+  if (ext === "csv" || ext === "txt" || ext === "tsv") {
+    const delimiter = ext === "tsv" ? "\t" : ",";
+    const records = parse(buf.toString("utf-8"), {
+      skip_empty_lines: true, trim: true, bom: true,
+      relax_column_count: true, delimiter,
+    }) as string[][];
+    rawRows = records;
+  } else {
+    const wb = XLSX.read(buf, { type: "buffer", cellDates: false, raw: false });
+    const ws  = wb.Sheets[wb.SheetNames[0]];
+    rawRows = (XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: false }) as string[][])
+      .filter(r => r.some(c => c !== "" && c != null));
+  }
+
+  if (rawRows.length < 2) return { headers: [], rows: [] };
+  const headers = rawRows[0].map(h => String(h ?? "").trim()).filter(Boolean);
+  const rows    = rawRows.slice(1).map(r =>
+    headers.map((_, i) => { const v = String(r[i] ?? "").trim(); return v === "" ? null : v; })
+  );
+  return { headers, rows };
+}
+
+/** List files in a table folder sorted by mtime DESC (newest first) */
+export function listFolderFiles(
+  tableName: string
+): { name: string; size: number; mtime: Date }[] {
+  const dir = path.resolve(UPLOADS_DIR, tableName);
+  assertUnderBase(UPLOADS_DIR, dir);
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir)
+    .map(name => {
+      const s = fs.statSync(path.join(dir, name));
+      return { name, size: s.size, mtime: s.mtime, isDir: s.isDirectory() };
+    })
+    .filter(f => !f.isDir && f.size > 0)
+    .sort((a, b) => b.mtime.getTime() - a.mtime.getTime());
+}
+
+/** Run DB migration for table_sync_config + ensure uploads dir exists */
+export async function initFolderSync(): Promise<void> {
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS table_sync_config (
+      id                   SERIAL PRIMARY KEY,
+      table_name           TEXT NOT NULL UNIQUE,
+      enabled              BOOLEAN NOT NULL DEFAULT true,
+      sync_mode            TEXT    NOT NULL DEFAULT 'replace',
+      auto_sync_on_upload  BOOLEAN NOT NULL DEFAULT true,
+      last_synced_at       TIMESTAMPTZ,
+      last_file            TEXT,
+      last_row_count       INTEGER,
+      created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+}
+
+const qi = (n: string) => `"${n.replace(/"/g, '""')}"`;
+
+/** Sync table data from the latest file in its folder */
+export async function syncTableFromFolder(
+  tableName: string,
+  mode: "replace" | "append"
+): Promise<{ ok: boolean; inserted: number; deleted?: number; file: string; error?: string }> {
+  const files = listFolderFiles(tableName);
+  if (files.length === 0) {
+    return { ok: false, inserted: 0, file: "", error: "Tidak ada file di folder" };
+  }
+
+  const latest    = files[0];
+  const tableDir  = path.resolve(UPLOADS_DIR, tableName);
+  const filePath  = path.resolve(tableDir, latest.name);
+  assertUnderBase(tableDir, filePath);
+  const buf      = fs.readFileSync(filePath);
+  const { headers, rows } = parseFileBuffer(buf, latest.name);
+
+  if (headers.length === 0) return { ok: false, inserted: 0, file: latest.name, error: "File tidak memiliki header" };
+  if (rows.length === 0)    return { ok: false, inserted: 0, file: latest.name, error: "File tidak memiliki data" };
+
+  // Match file headers against actual table columns (excluding id)
+  const colRes = await pool.query<{ column_name: string }>(
+    `SELECT column_name FROM information_schema.columns
+     WHERE table_schema='public' AND table_name=$1 AND column_name<>'id'
+     ORDER BY ordinal_position`,
+    [tableName]
+  );
+  const validCols  = new Set(colRes.rows.map(r => r.column_name));
+  const matchedCols = headers.filter(h => validCols.has(h));
+  const headerIdx   = matchedCols.map(c => headers.indexOf(c));
+
+  if (matchedCols.length === 0) {
+    return { ok: false, inserted: 0, file: latest.name, error: "Tidak ada kolom di file yang cocok dengan kolom tabel" };
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    let deleted = 0;
+    if (mode === "replace") {
+      const delRes = await client.query(`DELETE FROM ${qi(tableName)}`);
+      deleted = delRes.rowCount ?? 0;
+    }
+
+    const colList = matchedCols.map(qi).join(", ");
+    const CHUNK   = 500;
+    let inserted  = 0;
+
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      const chunk = rows.slice(i, i + CHUNK);
+      const valueParts: string[] = [];
+      const params: (string | null)[] = [];
+      let p = 1;
+      for (const row of chunk) {
+        const ph = headerIdx.map(idx => { params.push(row[idx]); return `$${p++}`; });
+        valueParts.push(`(${ph.join(", ")})`);
+      }
+      if (valueParts.length > 0) {
+        await client.query(
+          `INSERT INTO ${qi(tableName)} (${colList}) VALUES ${valueParts.join(", ")}`,
+          params
+        );
+        inserted += chunk.length;
+      }
+    }
+
+    await client.query("COMMIT");
+
+    // Update last sync metadata
+    await pool.query(
+      `UPDATE table_sync_config
+       SET last_synced_at=NOW(), last_file=$1, last_row_count=$2, updated_at=NOW()
+       WHERE table_name=$3`,
+      [latest.name, inserted, tableName]
+    );
+
+    return { ok: true, inserted, deleted, file: latest.name };
+  } catch (err: any) {
+    await client.query("ROLLBACK");
+    return { ok: false, inserted: 0, file: latest.name, error: err.message };
+  } finally {
+    client.release();
+  }
+}
+
+/** Create folder + insert config row for a newly imported table */
+export async function registerTableFolder(tableName: string): Promise<void> {
+  ensureTableFolder(tableName);
+  await pool.query(
+    `INSERT INTO table_sync_config (table_name)
+     VALUES ($1)
+     ON CONFLICT (table_name) DO NOTHING`,
+    [tableName]
+  );
+}

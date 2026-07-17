@@ -11,6 +11,7 @@ import Login from './pages/Login';
 import ForgotPassword from './pages/ForgotPassword';
 import ResetPassword from './pages/ResetPassword';
 import DbAdmin from './pages/DbAdmin';
+import FolderManager from './pages/FolderManager';
 import UserManagement from './pages/UserManagement';
 import RoleMaster from './pages/RoleMaster';
 import Settings from './pages/Settings';
@@ -52,6 +53,7 @@ function ProtectedRouter() {
         <Route path="/users"             component={UserManagement} />
         <Route path="/roles"             component={RoleMaster} />
         <Route path="/db-admin"          component={DbAdmin} />
+        <Route path="/folders"           component={FolderManager} />
         <Route path="/logs"              component={ActivityLog} />
         <Route path="/settings"          component={Settings} />
         <Route                           component={NotFound} />

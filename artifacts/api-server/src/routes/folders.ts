@@ -1,0 +1,324 @@
+import { Router } from "express";
+import multer from "multer";
+import * as fs from "fs";
+import * as path from "path";
+import { pool } from "@workspace/db";
+import { requireAuth, requireRole } from "../middleware/requireAuth";
+import { logActivity } from "../lib/activityLogger";
+import {
+  UPLOADS_DIR, ensureTableFolder, listFolderFiles, syncTableFromFolder,
+} from "../lib/folderSync";
+
+const router    = Router();
+const adminOnly = requireRole("Admin");
+
+function str(v: string | string[]): string { return Array.isArray(v) ? v[0] : v; }
+
+/* ── Security helpers ────────────────────────────────────────────────────── */
+
+/** Reject any tableName that isn't a plain SQL identifier — no dots, slashes, etc. */
+const VALID_IDENT = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+function assertTableName(name: string): void {
+  if (!VALID_IDENT.test(name)) {
+    const err: any = new Error(`Invalid table name: "${name}"`);
+    err.status = 400;
+    throw err;
+  }
+}
+
+/**
+ * Resolve a joined path and verify it remains strictly inside `base`.
+ * Throws a 400 error on path traversal attempts.
+ */
+function safeResolve(base: string, ...parts: string[]): string {
+  const resolved = path.resolve(base, ...parts);
+  // Must be either `base` itself or start with `base/`
+  if (resolved !== base && !resolved.startsWith(base + path.sep)) {
+    const err: any = new Error("Path traversal detected");
+    err.status = 400;
+    throw err;
+  }
+  return resolved;
+}
+
+function handleErr(res: any, err: any): void {
+  const status = (err && err.status) ? err.status : 500;
+  res.status(status).json({ error: err?.message ?? "Terjadi kesalahan" });
+}
+
+/* ── Multer — save to disk with pre-validated tableName ─────────────────── */
+const storage = multer.diskStorage({
+  destination: (req, _file, cb) => {
+    try {
+      const tbl = str(req.params["tableName"] ?? "");
+      assertTableName(tbl);                      // validate before any FS op
+      const dir = safeResolve(UPLOADS_DIR, tbl); // boundary check
+      fs.mkdirSync(dir, { recursive: true });
+      cb(null, dir);
+    } catch (err: any) {
+      cb(err, "");
+    }
+  },
+  filename: (_req, file, cb) => {
+    const ts   = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const safe = file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
+    cb(null, `${ts}_${safe}`);
+  },
+});
+const upload = multer({ storage, limits: { fileSize: 50 * 1024 * 1024 } });
+
+/* ═════════════════════════════════════════════════════════════════════════ */
+
+// GET /folders — list all configured folders
+router.get("/", requireAuth, adminOnly, async (_req, res) => {
+  try {
+    const rows = await pool.query<{
+      id: number; table_name: string; enabled: boolean; sync_mode: string;
+      auto_sync_on_upload: boolean; last_synced_at: string | null;
+      last_file: string | null; last_row_count: number | null; created_at: string;
+    }>(`SELECT * FROM table_sync_config ORDER BY table_name`);
+
+    const result = rows.rows.map(cfg => ({
+      ...cfg,
+      fileCount: listFolderFiles(cfg.table_name).length,
+    }));
+    res.json(result);
+  } catch (err: any) {
+    handleErr(res, err);
+  }
+});
+
+// POST /folders — activate folder for an existing table
+router.post("/", requireAuth, adminOnly, async (req, res) => {
+  const { tableName } = req.body ?? {};
+  if (!tableName) { res.status(400).json({ error: "tableName diperlukan" }); return; }
+  const tbl = str(tableName);
+  try {
+    assertTableName(tbl);
+  } catch (err: any) {
+    handleErr(res, err); return;
+  }
+
+  try {
+    const tableCheck = await pool.query(
+      `SELECT table_name FROM information_schema.tables
+       WHERE table_schema='public' AND table_name=$1`,
+      [tbl]
+    );
+    if (tableCheck.rows.length === 0) {
+      res.status(404).json({ error: `Tabel "${tbl}" tidak ditemukan` }); return;
+    }
+
+    ensureTableFolder(tbl);                  // safe: tbl passed VALID_IDENT above
+    await pool.query(
+      `INSERT INTO table_sync_config (table_name) VALUES ($1)
+       ON CONFLICT (table_name) DO NOTHING`,
+      [tbl]
+    );
+    await logActivity({ req, action: "ENABLE_FOLDER", category: "database", entityType: "table", entityName: tbl });
+    const cfg = await pool.query(`SELECT * FROM table_sync_config WHERE table_name=$1`, [tbl]);
+    res.json(cfg.rows[0]);
+  } catch (err: any) {
+    handleErr(res, err);
+  }
+});
+
+// GET /folders/available-tables — tables that don't have a folder yet
+router.get("/available-tables", requireAuth, adminOnly, async (_req, res) => {
+  try {
+    const all = await pool.query<{ table_name: string }>(
+      `SELECT table_name FROM information_schema.tables
+       WHERE table_schema='public' AND table_type='BASE TABLE'
+       ORDER BY table_name`
+    );
+    const configured = await pool.query<{ table_name: string }>(
+      `SELECT table_name FROM table_sync_config`
+    );
+    const configuredSet = new Set(configured.rows.map(r => r.table_name));
+    const available = all.rows.map(r => r.table_name).filter(t => !configuredSet.has(t));
+    res.json(available);
+  } catch (err: any) {
+    handleErr(res, err);
+  }
+});
+
+// GET /folders/:tableName/files — list files in a folder
+router.get("/:tableName/files", requireAuth, adminOnly, (req, res) => {
+  const tbl = str(req.params.tableName);
+  try {
+    assertTableName(tbl);
+    // listFolderFiles uses safeResolve internally via UPLOADS_DIR/<tbl>
+    const files = listFolderFiles(tbl).map(f => ({
+      name: f.name, size: f.size, mtime: f.mtime.toISOString(),
+    }));
+    res.json(files);
+  } catch (err: any) {
+    handleErr(res, err);
+  }
+});
+
+// POST /folders/:tableName/upload — upload a file to a folder
+router.post("/:tableName/upload", requireAuth, adminOnly,
+  upload.single("file"), async (req, res) => {
+    const tbl = str(req.params.tableName);
+    try {
+      assertTableName(tbl);
+    } catch (err: any) {
+      handleErr(res, err); return;
+    }
+    if (!req.file) { res.status(400).json({ error: "Tidak ada file" }); return; }
+
+    try {
+      await logActivity({
+        req, action: "UPLOAD_FILE", category: "database",
+        entityType: "table", entityName: tbl,
+        details: { file: req.file.filename, size: req.file.size },
+      });
+
+      // Auto-sync if enabled
+      const cfgRow = await pool.query<{ sync_mode: string; auto_sync_on_upload: boolean; enabled: boolean }>(
+        `SELECT sync_mode, auto_sync_on_upload, enabled FROM table_sync_config WHERE table_name=$1`,
+        [tbl]
+      );
+      let autoSync: object | null = null;
+      if (cfgRow.rows[0]?.enabled && cfgRow.rows[0]?.auto_sync_on_upload) {
+        const mode = (cfgRow.rows[0].sync_mode as "replace" | "append") ?? "replace";
+        const syncResult = await syncTableFromFolder(tbl, mode);
+        autoSync = syncResult;
+        if (syncResult.ok) {
+          await logActivity({
+            req, action: "SYNC_TABLE", category: "database",
+            entityType: "table", entityName: tbl,
+            details: { file: syncResult.file, inserted: syncResult.inserted, mode, trigger: "auto" },
+          });
+        }
+      }
+
+      res.json({ ok: true, filename: req.file.filename, autoSync });
+    } catch (err: any) {
+      handleErr(res, err);
+    }
+  }
+);
+
+// DELETE /folders/:tableName/:filename — delete a file
+router.delete("/:tableName/:filename", requireAuth, adminOnly, async (req, res) => {
+  const tbl      = str(req.params.tableName);
+  const filename = str(req.params.filename);
+  try {
+    assertTableName(tbl);
+    // Validate filename has no path separators or traversal components
+    if (!filename || filename.includes("/") || filename.includes("\\") || filename.includes("\0")) {
+      res.status(400).json({ error: "Invalid filename" }); return;
+    }
+    // safeResolve guarantees the target stays inside uploads/<tbl>/
+    const tableDir = safeResolve(UPLOADS_DIR, tbl);
+    const filePath = safeResolve(tableDir, filename);
+
+    if (!fs.existsSync(filePath)) { res.status(404).json({ error: "File tidak ditemukan" }); return; }
+    fs.unlinkSync(filePath);
+    await logActivity({
+      req, action: "DELETE_FILE", category: "database",
+      entityType: "table", entityName: tbl, details: { file: filename },
+    });
+    res.json({ ok: true });
+  } catch (err: any) {
+    handleErr(res, err);
+  }
+});
+
+// GET /folders/:tableName/config — get sync config for a folder
+router.get("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
+  const tbl = str(req.params.tableName);
+  try {
+    assertTableName(tbl);
+    const r = await pool.query(`SELECT * FROM table_sync_config WHERE table_name=$1`, [tbl]);
+    if (!r.rows[0]) { res.status(404).json({ error: "Folder belum diaktifkan" }); return; }
+    res.json(r.rows[0]);
+  } catch (err: any) {
+    handleErr(res, err);
+  }
+});
+
+// PUT /folders/:tableName/config — update sync config
+router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
+  const tbl = str(req.params.tableName);
+  try {
+    assertTableName(tbl);
+  } catch (err: any) {
+    handleErr(res, err); return;
+  }
+  const { enabled, sync_mode, auto_sync_on_upload } = req.body ?? {};
+  // Whitelist sync_mode values
+  if (sync_mode !== undefined && !["replace", "append"].includes(sync_mode)) {
+    res.status(400).json({ error: "sync_mode harus 'replace' atau 'append'" }); return;
+  }
+  try {
+    await pool.query(
+      `UPDATE table_sync_config
+       SET enabled=$1, sync_mode=$2, auto_sync_on_upload=$3, updated_at=NOW()
+       WHERE table_name=$4`,
+      [
+        enabled             !== undefined ? Boolean(enabled)             : true,
+        sync_mode           !== undefined ? sync_mode                    : "replace",
+        auto_sync_on_upload !== undefined ? Boolean(auto_sync_on_upload) : true,
+        tbl,
+      ]
+    );
+    await logActivity({
+      req, action: "UPDATE_FOLDER_CONFIG", category: "database",
+      entityType: "table", entityName: tbl,
+      details: { enabled, sync_mode, auto_sync_on_upload },
+    });
+    res.json({ ok: true });
+  } catch (err: any) {
+    handleErr(res, err);
+  }
+});
+
+// POST /folders/:tableName/sync — manual sync trigger
+router.post("/:tableName/sync", requireAuth, adminOnly, async (req, res) => {
+  const tbl = str(req.params.tableName);
+  try {
+    assertTableName(tbl);
+    const cfgRow = await pool.query<{ sync_mode: string }>(
+      `SELECT sync_mode FROM table_sync_config WHERE table_name=$1`,
+      [tbl]
+    );
+    if (!cfgRow.rows[0]) {
+      res.status(404).json({ error: "Folder belum diaktifkan" }); return;
+    }
+    const mode   = (cfgRow.rows[0].sync_mode as "replace" | "append") ?? "replace";
+    const result = await syncTableFromFolder(tbl, mode);
+
+    if (result.ok) {
+      await logActivity({
+        req, action: "SYNC_TABLE", category: "database",
+        entityType: "table", entityName: tbl,
+        details: { file: result.file, inserted: result.inserted, mode, trigger: "manual" },
+      });
+    }
+
+    res.json(result);
+  } catch (err: any) {
+    handleErr(res, err);
+  }
+});
+
+// DELETE /folders/:tableName — remove folder config (deactivate)
+router.delete("/:tableName", requireAuth, adminOnly, async (req, res) => {
+  const tbl = str(req.params.tableName);
+  try {
+    assertTableName(tbl);
+    await pool.query(`DELETE FROM table_sync_config WHERE table_name=$1`, [tbl]);
+    await logActivity({
+      req, action: "DISABLE_FOLDER", category: "database",
+      entityType: "table", entityName: tbl,
+    });
+    res.json({ ok: true });
+  } catch (err: any) {
+    handleErr(res, err);
+  }
+});
+
+export default router;

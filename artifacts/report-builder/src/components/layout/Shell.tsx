@@ -2,7 +2,7 @@ import React from "react";
 import { Link, useLocation } from "wouter";
 import {
   LayoutDashboard, FileText, Plus, Database, LogOut,
-  Users, ShieldCheck, Settings, Activity,
+  Users, ShieldCheck, Settings, Activity, FolderOpen,
 } from "lucide-react";
 import { useAuth, canCreate, isAdmin } from "../../context/AuthContext";
 
@@ -19,6 +19,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
     ...(user && isAdmin(user.role) ? [
       { href: "/roles",    label: "Master Role",       icon: ShieldCheck },
       { href: "/db-admin", label: "Kelola Database",   icon: Database },
+      { href: "/folders",  label: "Folder Manager",    icon: FolderOpen },
       { href: "/logs",     label: "Log Aktivitas",     icon: Activity },
       { href: "/settings", label: "Pengaturan",        icon: Settings },
     ] : []),
