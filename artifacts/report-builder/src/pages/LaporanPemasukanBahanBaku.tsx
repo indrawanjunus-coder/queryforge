@@ -131,11 +131,13 @@ export default function LaporanPemasukanBahanBaku() {
               className="appearance-none border border-border rounded-lg pl-3 pr-8 py-1.5 text-sm bg-background focus:outline-none focus:ring-2 focus:ring-primary/40 min-w-[200px] disabled:opacity-50"
             >
               <option value="">— Pilih Nomor PIB —</option>
-              {pibList.map(p => (
-                <option key={p.nomor_pib} value={p.nomor_pib}>
-                  {p.nomor_pib}  {p.tanggal_pib ? `(${fmtDate(p.tanggal_pib)})` : ''}
-                </option>
-              ))}
+              {pibList.map((p, i) => {
+                const val   = p.nomor_pib ?? '__null__';
+                const label = p.nomor_pib
+                  ? `${p.nomor_pib}${p.tanggal_pib ? `  (${fmtDate(p.tanggal_pib)})` : ''}`
+                  : '(tanpa nomor PIB)';
+                return <option key={val + i} value={val}>{label}</option>;
+              })}
             </select>
             <ChevronDown size={14} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
           </div>

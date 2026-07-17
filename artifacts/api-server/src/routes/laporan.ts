@@ -28,7 +28,8 @@ async function fetchData(date_from?: string, date_to?: string, nomor_pib?: strin
   let p = 1;
   if (date_from) { conditions.push(`tanggal_grpo >= $${p++}`); params.push(date_from); }
   if (date_to)   { conditions.push(`tanggal_grpo <= $${p++}`); params.push(date_to); }
-  if (nomor_pib) { conditions.push(`nomor_pib = $${p++}`);     params.push(nomor_pib); }
+  if (nomor_pib === "__null__") { conditions.push(`nomor_pib IS NULL`); }
+  else if (nomor_pib)           { conditions.push(`nomor_pib = ${p++}`); params.push(nomor_pib); }
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
   const { rows } = await pool.query(
     `SELECT * FROM pemasukan_bahan_baku ${where} ORDER BY no`, params
