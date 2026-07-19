@@ -37,6 +37,8 @@ export async function listGDriveFolders(auth: any, parentId: string): Promise<GD
     fields: "files(id,name)",
     orderBy: "name",
     pageSize: 500,
+    supportsAllDrives:        true,
+    includeItemsFromAllDrives: true,
   });
   return (res.data.files ?? []).map(f => ({ id: f.id!, name: f.name! }));
 }
@@ -57,6 +59,8 @@ export async function listGDriveFiles(auth: any, folderId: string): Promise<GDri
     fields: "files(id,name,modifiedTime,size)",
     orderBy: "modifiedTime desc",
     pageSize: 100,
+    supportsAllDrives:        true,
+    includeItemsFromAllDrives: true,
   });
   return (res.data.files ?? []).map(f => ({
     id:           f.id!,
@@ -91,6 +95,8 @@ export async function findOrCreateFolder(
     q: `'${parentId}' in parents and mimeType='application/vnd.google-apps.folder' and name='${safeName}' and trashed=false`,
     fields: "files(id,name)",
     pageSize: 1,
+    supportsAllDrives:        true,
+    includeItemsFromAllDrives: true,
   });
   if (res.data.files && res.data.files.length > 0) return res.data.files[0].id!;
   const created = await drive.files.create({
@@ -100,6 +106,7 @@ export async function findOrCreateFolder(
       parents: [parentId],
     },
     fields: "id",
+    supportsAllDrives: true,
   });
   return created.data.id!;
 }
@@ -107,6 +114,6 @@ export async function findOrCreateFolder(
 /** Get metadata (id + name) for a single Drive item. */
 export async function getDriveItemMeta(auth: any, fileId: string): Promise<{ id: string; name: string }> {
   const drive = google.drive({ version: "v3", auth });
-  const res = await drive.files.get({ fileId, fields: "id,name" });
+  const res = await drive.files.get({ fileId, fields: "id,name", supportsAllDrives: true });
   return { id: res.data.id!, name: res.data.name! };
 }
