@@ -10,6 +10,7 @@ import {
   getEffectiveFolderPath,
 } from "../lib/folderSync";
 import { sendSyncNotification } from "../lib/emailService";
+import { getGDriveSettings, buildGDriveAuth, findOrCreateFolder, listGDriveFolders, listGDriveFiles, getDriveItemMeta } from "../lib/gdriveSync";
 
 const router    = Router();
 const adminOnly = requireRole("Admin");
@@ -83,11 +84,15 @@ router.get("/", requireAuth, adminOnly, async (_req, res) => {
       id: number; table_name: string; enabled: boolean; sync_mode: string;
       auto_sync_on_upload: boolean; last_synced_at: string | null;
       last_file: string | null; last_row_count: number | null; created_at: string;
+      source_type: string | null; gdrive_folder_id: string | null;
     }>(`SELECT * FROM table_sync_config ORDER BY table_name`);
 
     const result = rows.rows.map(cfg => ({
       ...cfg,
-      fileCount: listFolderFiles(cfg.table_name).length,
+      source_type: cfg.source_type ?? 'local',
+      fileCount: (cfg.source_type === 'gdrive')
+        ? 0
+        : listFolderFiles(cfg.table_name).length,
     }));
     res.json(result);
   } catch (err: any) {
@@ -97,9 +102,10 @@ router.get("/", requireAuth, adminOnly, async (_req, res) => {
 
 // POST /folders — activate folder for an existing table
 router.post("/", requireAuth, adminOnly, async (req, res) => {
-  const { tableName } = req.body ?? {};
+  const { tableName, sourceType = "local" } = req.body ?? {};
   if (!tableName) { res.status(400).json({ error: "tableName diperlukan" }); return; }
   const tbl = str(tableName);
+  const srcType = sourceType === "gdrive" ? "gdrive" : "local";
   try {
     assertTableName(tbl);
   } catch (err: any) {
@@ -116,15 +122,48 @@ router.post("/", requireAuth, adminOnly, async (req, res) => {
       res.status(404).json({ error: `Tabel "${tbl}" tidak ditemukan` }); return;
     }
 
-    ensureTableFolder(tbl);                  // safe: tbl passed VALID_IDENT above
+    let gdriveFolderId: string | null = null;
+
+    if (srcType === "gdrive") {
+      // Auto-create subfolder in Google Drive using the table name
+      const gdCfg = await getGDriveSettings();
+      if (!gdCfg) {
+        res.status(400).json({ error: "Google Drive belum dikonfigurasi di Pengaturan" }); return;
+      }
+      const auth = buildGDriveAuth(gdCfg.service_account_json);
+      gdriveFolderId = await findOrCreateFolder(auth, tbl, gdCfg.root_folder_id);
+    } else {
+      ensureTableFolder(tbl);               // local: create directory on disk
+    }
+
     await pool.query(
-      `INSERT INTO table_sync_config (table_name) VALUES ($1)
-       ON CONFLICT (table_name) DO NOTHING`,
-      [tbl]
+      `INSERT INTO table_sync_config (table_name, source_type, gdrive_folder_id) VALUES ($1, $2, $3)
+       ON CONFLICT (table_name) DO UPDATE SET source_type=$2, gdrive_folder_id=$3`,
+      [tbl, srcType, gdriveFolderId]
     );
-    await logActivity({ req, action: "ENABLE_FOLDER", category: "database", entityType: "table", entityName: tbl });
+    await logActivity({ req, action: "ENABLE_FOLDER", category: "database", entityType: "table", entityName: tbl, details: { sourceType: srcType } });
     const cfg = await pool.query(`SELECT * FROM table_sync_config WHERE table_name=$1`, [tbl]);
     res.json(cfg.rows[0]);
+  } catch (err: any) {
+    handleErr(res, err);
+  }
+});
+
+// GET /folders/gdrive/browse — list subfolders inside a GDrive folder
+router.get("/gdrive/browse", requireAuth, adminOnly, async (req, res) => {
+  try {
+    const folderId = ((req.query["folderId"] as string) ?? "").trim();
+    const gdCfg = await getGDriveSettings();
+    if (!gdCfg) { res.status(400).json({ error: "Google Drive belum dikonfigurasi" }); return; }
+    const auth = buildGDriveAuth(gdCfg.service_account_json);
+
+    const targetId = folderId || gdCfg.root_folder_id;
+    const [folders, fileList, meta] = await Promise.all([
+      listGDriveFolders(auth, targetId),
+      listGDriveFiles(auth, targetId),
+      getDriveItemMeta(auth, targetId),
+    ]);
+    res.json({ current: meta, parent: null, folders, fileCount: fileList.length });
   } catch (err: any) {
     handleErr(res, err);
   }
@@ -234,14 +273,14 @@ router.post("/:tableName/upload", requireAuth, adminOnly,
       });
 
       // Auto-sync if enabled
-      const cfgRow = await pool.query<{ sync_mode: string; auto_sync_on_upload: boolean; enabled: boolean; notify_on_sync: boolean; folder_path: string | null }>(
-        `SELECT sync_mode, auto_sync_on_upload, enabled, notify_on_sync, folder_path FROM table_sync_config WHERE table_name=$1`,
+      const cfgRow = await pool.query<{ sync_mode: string; auto_sync_on_upload: boolean; enabled: boolean; notify_on_sync: boolean; folder_path: string | null; source_type: string | null; gdrive_folder_id: string | null }>(
+        `SELECT sync_mode, auto_sync_on_upload, enabled, notify_on_sync, folder_path, source_type, gdrive_folder_id FROM table_sync_config WHERE table_name=$1`,
         [tbl]
       );
       let autoSync: object | null = null;
       if (cfgRow.rows[0]?.enabled && cfgRow.rows[0]?.auto_sync_on_upload) {
         const mode = (cfgRow.rows[0].sync_mode as "replace" | "append") ?? "replace";
-        const syncResult = await syncTableFromFolder(tbl, mode, cfgRow.rows[0].folder_path);
+        const syncResult = await syncTableFromFolder(tbl, mode, cfgRow.rows[0].folder_path, cfgRow.rows[0].source_type, cfgRow.rows[0].gdrive_folder_id);
         autoSync = syncResult;
         // Always log auto-sync attempts — success and failure
         await logActivity({
@@ -351,7 +390,7 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
   } catch (err: any) {
     handleErr(res, err); return;
   }
-  const { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes, notify_on_sync, folder_path, column_mapping } = req.body ?? {};
+  const { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes, notify_on_sync, folder_path, column_mapping, source_type, gdrive_folder_id } = req.body ?? {};
   // Whitelist sync_mode values
   if (sync_mode !== undefined && !["replace", "append"].includes(sync_mode)) {
     res.status(400).json({ error: "sync_mode harus 'replace' atau 'append'" }); return;
@@ -368,24 +407,33 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
     const nextSyncExpr = cronOn
       ? `NOW() + (${intervalMinutes} * INTERVAL '1 minute')`
       : "NULL";
-    // Sanitise folder_path: null/empty → NULL, otherwise ensure it's a non-empty string
+    const effectiveSourceType = source_type === "gdrive" ? "gdrive" : "local";
+    const effectiveGdriveFolderId: string | null =
+      effectiveSourceType === "gdrive" && gdrive_folder_id?.trim()
+        ? gdrive_folder_id.trim()
+        : null;
+    // Sanitise folder_path: only applies when source_type is local
     const effectiveFolderPath: string | null =
-      folder_path && typeof folder_path === "string" && folder_path.trim()
+      effectiveSourceType === "local" && folder_path && typeof folder_path === "string" && folder_path.trim()
         ? folder_path.trim()
         : null;
 
-    // If a custom path is provided, create it now so the save doesn't leave an unusable config
-    if (effectiveFolderPath) {
+    // If a custom local path is provided, create it now so the save doesn't leave an unusable config
+    if (effectiveSourceType === "local" && effectiveFolderPath) {
       fs.mkdirSync(effectiveFolderPath, { recursive: true });
     }
 
-    // Validate & sanitise column_mapping: must be array of {fileCol,tableCol}
-    const effectiveMapping: Array<{ fileCol: string; tableCol: string }> =
+    // Validate & sanitise column_mapping: preserve formula and staticValue entries
+    const effectiveMapping =
       Array.isArray(column_mapping)
         ? column_mapping
-            .filter((m: any) => m && typeof m.fileCol === "string" && typeof m.tableCol === "string")
-            .map((m: any) => ({ fileCol: m.fileCol.trim(), tableCol: m.tableCol.trim() }))
-            .filter((m: any) => m.fileCol && m.tableCol)
+            .filter((m: any) => m && typeof m.tableCol === "string" && m.tableCol.trim())
+            .map((m: any) => {
+              const base: any = { fileCol: (m.fileCol ?? "").trim(), tableCol: m.tableCol.trim() };
+              if (m.formula?.trim()) base.formula = m.formula.trim();
+              if (m.staticValue !== undefined) base.staticValue = String(m.staticValue);
+              return base;
+            })
         : [];
 
     await pool.query(
@@ -396,6 +444,8 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
            notify_on_sync=$7,
            folder_path=$8,
            column_mapping=$9,
+           source_type=$10,
+           gdrive_folder_id=$11,
            updated_at=NOW()
        WHERE table_name=$6`,
       [
@@ -408,12 +458,14 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
         notify_on_sync !== undefined ? Boolean(notify_on_sync) : false,
         effectiveFolderPath,
         JSON.stringify(effectiveMapping),
+        effectiveSourceType,
+        effectiveGdriveFolderId,
       ]
     );
     await logActivity({
       req, action: "UPDATE_FOLDER_CONFIG", category: "database",
       entityType: "table", entityName: tbl,
-      details: { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes, notify_on_sync, folder_path: effectiveFolderPath, mappingCount: effectiveMapping.length },
+      details: { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes, notify_on_sync, folder_path: effectiveFolderPath, source_type: effectiveSourceType, mappingCount: effectiveMapping.length },
     });
     res.json({ ok: true });
   } catch (err: any) {
@@ -426,15 +478,15 @@ router.post("/:tableName/sync", requireAuth, adminOnly, async (req, res) => {
   const tbl = str(req.params.tableName);
   try {
     assertTableName(tbl);
-    const cfgRow = await pool.query<{ sync_mode: string; notify_on_sync: boolean; folder_path: string | null }>(
-      `SELECT sync_mode, notify_on_sync, folder_path FROM table_sync_config WHERE table_name=$1`,
+    const cfgRow = await pool.query<{ sync_mode: string; notify_on_sync: boolean; folder_path: string | null; source_type: string | null; gdrive_folder_id: string | null }>(
+      `SELECT sync_mode, notify_on_sync, folder_path, source_type, gdrive_folder_id FROM table_sync_config WHERE table_name=$1`,
       [tbl]
     );
     if (!cfgRow.rows[0]) {
       res.status(404).json({ error: "Folder belum diaktifkan" }); return;
     }
     const mode   = (cfgRow.rows[0].sync_mode as "replace" | "append") ?? "replace";
-    const result = await syncTableFromFolder(tbl, mode, cfgRow.rows[0].folder_path);
+    const result = await syncTableFromFolder(tbl, mode, cfgRow.rows[0].folder_path, cfgRow.rows[0].source_type, cfgRow.rows[0].gdrive_folder_id);
 
     // Always log sync attempts — success and failure
     await logActivity({

@@ -1,2 +1,3 @@
 - [Auth & RBAC setup](auth-rbac.md) — bcryptjs + express-session auth; seed passwords with workspace tsx binary, not api-server's own tsx.
 - [Activity logging](activity-logging.md) — logActivity() helper in lib/activityLogger.ts; call after successful mutations; never let it throw.
+- [Google Drive feature](gdrive-feature.md) — service account JSON stored in gdrive_settings table; source_type + gdrive_folder_id in table_sync_config; $-placeholder bug workaround.

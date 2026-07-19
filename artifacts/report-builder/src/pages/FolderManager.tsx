@@ -3,7 +3,7 @@ import {
   FolderOpen, FolderPlus, Upload, Trash2, RefreshCcw, Loader2,
   ChevronDown, ChevronRight, FileSpreadsheet, FileText, Settings2,
   CheckCircle, AlertTriangle, Play, X, Clock, Database, CalendarClock,
-  FolderSearch, FolderCheck, FolderX, ArrowRight, Plus,
+  FolderSearch, FolderCheck, FolderX, ArrowRight, Plus, Cloud,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -29,6 +29,8 @@ interface FolderConfig {
   notify_on_sync: boolean;
   folder_path: string | null;
   column_mapping: ColMapping[] | null;
+  source_type: 'local' | 'gdrive';
+  gdrive_folder_id: string | null;
 }
 
 interface FolderFile { name: string; size: number; mtime: string; }
@@ -205,10 +207,132 @@ function FolderBrowserModal({ initial, onSelect, onClose }: {
   );
 }
 
+/* ── GDriveFolderBrowserModal ────────────────────────────────────────────── */
+interface GDriveEntry { id: string; name: string; }
+interface GDriveBrowseResult {
+  current: { id: string; name: string } | null;
+  parent: null;
+  folders: GDriveEntry[];
+  fileCount: number;
+}
+
+function GDriveFolderBrowserModal({ initial, onSelect, onClose }: {
+  initial: string;
+  onSelect: (id: string, name: string) => void;
+  onClose: () => void;
+}) {
+  const [result, setResult] = useState<GDriveBrowseResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError]   = useState<string | null>(null);
+  const [history, setHistory] = useState<{ id: string; name: string }[]>([]);
+
+  const browse = useCallback(async (folderId: string) => {
+    setLoading(true); setError(null);
+    try {
+      const url = folderId ? `/folders/gdrive/browse?folderId=${encodeURIComponent(folderId)}` : '/folders/gdrive/browse';
+      const d = await api('GET', url);
+      setResult(d);
+    } catch (e: any) { setError(e.message); }
+    finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => { browse(initial || ''); }, [browse, initial]);
+
+  const goBack = () => {
+    const newHistory = [...history];
+    const prev = newHistory.pop();
+    setHistory(newHistory);
+    browse(prev?.id ?? '');
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4"
+      onClick={e => e.target === e.currentTarget && onClose()}>
+      <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-lg flex flex-col" style={{ maxHeight: '80vh' }}>
+        {/* Header */}
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-border shrink-0">
+          <h2 className="font-bold text-sm flex items-center gap-2">
+            <Cloud size={16} className="text-blue-500" /> Pilih Folder Google Drive
+          </h2>
+          <button onClick={onClose} className="text-muted-foreground hover:text-foreground"><X size={16} /></button>
+        </div>
+
+        {/* Breadcrumb navigation */}
+        <div className="px-5 py-2 border-b border-border bg-muted/30 shrink-0 flex items-center gap-2">
+          {history.length > 0 && (
+            <button onClick={goBack} className="p-1 rounded hover:bg-muted transition-colors text-muted-foreground hover:text-foreground">
+              <ChevronRight size={14} className="rotate-180" />
+            </button>
+          )}
+          <span className="text-xs text-muted-foreground truncate">
+            {history.map((h, i) => (
+              <span key={h.id}>
+                <button className="hover:text-foreground transition-colors" onClick={() => {
+                  const newH = history.slice(0, i);
+                  setHistory(newH);
+                  browse(h.id);
+                }}>{h.name}</button>
+                <span className="mx-1">/</span>
+              </span>
+            ))}
+            <span className="font-semibold text-foreground">{result?.current?.name ?? '…'}</span>
+          </span>
+        </div>
+
+        {/* Folder list */}
+        <div className="overflow-y-auto flex-1 py-1">
+          {loading && <div className="flex justify-center py-8"><Loader2 size={20} className="animate-spin text-muted-foreground" /></div>}
+          {error && !loading && <div className="px-5 py-4 text-xs text-destructive">{error}</div>}
+          {!loading && !error && result && (
+            <>
+              {result.folders.length === 0 && (
+                <p className="px-5 py-4 text-xs text-muted-foreground italic">Tidak ada subfolder</p>
+              )}
+              {result.folders.map(f => (
+                <button key={f.id}
+                  onClick={() => {
+                    if (result.current) setHistory(h => [...h, result.current!]);
+                    browse(f.id);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-5 py-2 text-xs hover:bg-muted transition-colors text-left"
+                >
+                  <FolderOpen size={14} className="shrink-0 text-blue-400" />
+                  <span className="flex-1 min-w-0 truncate">{f.name}</span>
+                  <ChevronRight size={12} className="text-muted-foreground shrink-0" />
+                </button>
+              ))}
+            </>
+          )}
+        </div>
+
+        {/* Footer */}
+        {result?.current && (
+          <div className="border-t border-border px-5 py-3 shrink-0 space-y-2">
+            <p className="text-[10px] text-muted-foreground">
+              Dipilih: <span className="font-semibold text-foreground">{result.current.name}</span>
+              {'  '}<span className="font-mono text-muted-foreground">{result.current.id}</span>
+            </p>
+            <div className="flex gap-2 justify-end">
+              <button onClick={onClose} className="px-3 py-1.5 text-xs border border-border rounded-lg hover:bg-muted">Batal</button>
+              <button
+                onClick={() => { onSelect(result.current!.id, result.current!.name); onClose(); }}
+                className="px-3 py-1.5 text-xs font-semibold bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 flex items-center gap-1.5"
+              >
+                <FolderCheck size={12} /> Pilih Folder Ini
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /* ── EnableFolderModal ───────────────────────────────────────────────────── */
 function EnableFolderModal({ onClose, onSuccess }: { onClose: () => void; onSuccess: () => void }) {
   const [tables, setTables] = useState<string[]>([]);
   const [selected, setSelected] = useState('');
+  const [sourceType, setSourceType] = useState<'local' | 'gdrive'>('local');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -222,7 +346,7 @@ function EnableFolderModal({ onClose, onSuccess }: { onClose: () => void; onSucc
     if (!selected) return;
     setSaving(true);
     try {
-      await api('POST', '/folders', { tableName: selected });
+      await api('POST', '/folders', { tableName: selected, sourceType });
       toast.success(`Folder untuk "${selected}" berhasil diaktifkan`);
       onSuccess();
     } catch (e: any) { toast.error(e.message); }
@@ -241,8 +365,29 @@ function EnableFolderModal({ onClose, onSuccess }: { onClose: () => void; onSucc
         </div>
         <div className="p-6 space-y-4">
           <p className="text-sm text-muted-foreground">
-            Pilih tabel yang ingin diaktifkan foldernya. Setelah aktif, admin bisa upload file CSV/Excel ke folder tabel tersebut.
+            Pilih tabel dan jenis sumber file. Setelah aktif, data di tabel tersebut bisa disync secara otomatis.
           </p>
+          {/* Source type selector */}
+          <div>
+            <p className="text-xs font-semibold mb-2 text-muted-foreground uppercase tracking-wide">Sumber File</p>
+            <div className="flex gap-2">
+              {([
+                { value: 'local' as const, icon: '🖥', label: 'Lokal', desc: 'Upload file dari browser' },
+                { value: 'gdrive' as const, icon: '☁️', label: 'Google Drive', desc: 'Sync dari folder GDrive' },
+              ]).map(({ value, icon, label, desc }) => (
+                <button key={value} onClick={() => setSourceType(value)}
+                  className={`flex-1 text-left p-3 rounded-xl border-2 transition-all ${
+                    sourceType === value
+                      ? value === 'local' ? 'border-amber-400 bg-amber-50' : 'border-blue-400 bg-blue-50'
+                      : 'border-border hover:border-primary/40'
+                  }`}
+                >
+                  <p className="text-sm font-semibold">{icon} {label}</p>
+                  <p className="text-[10px] text-muted-foreground mt-0.5">{desc}</p>
+                </button>
+              ))}
+            </div>
+          </div>
           {loading ? (
             <div className="flex justify-center py-4"><Loader2 className="animate-spin text-primary" /></div>
           ) : tables.length === 0 ? (
@@ -250,11 +395,14 @@ function EnableFolderModal({ onClose, onSuccess }: { onClose: () => void; onSucc
               Semua tabel sudah memiliki folder aktif
             </p>
           ) : (
-            <select value={selected} onChange={e => setSelected(e.target.value)}
-              className="w-full px-3 py-2 border border-border rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-primary/40 bg-card">
-              <option value="">— Pilih tabel —</option>
-              {tables.map(t => <option key={t} value={t}>{t}</option>)}
-            </select>
+            <div>
+              <p className="text-xs font-semibold mb-2 text-muted-foreground uppercase tracking-wide">Tabel</p>
+              <select value={selected} onChange={e => setSelected(e.target.value)}
+                className="w-full px-3 py-2 border border-border rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-primary/40 bg-card">
+                <option value="">— Pilih tabel —</option>
+                {tables.map(t => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </div>
           )}
         </div>
         <div className="flex justify-end gap-2 px-6 py-4 border-t border-border">
@@ -291,10 +439,14 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
     notify_on_sync:        folder.notify_on_sync,
     folder_path:           folder.folder_path ?? '',
     column_mapping:        folder.column_mapping ?? [] as ColMapping[],
+    source_type:           (folder.source_type ?? 'local') as 'local' | 'gdrive',
+    gdrive_folder_id:      folder.gdrive_folder_id ?? '',
   });
   const [pathCheck, setPathCheck] = useState<{ resolved: string; exists: boolean; fileCount: number } | null>(null);
   const [checkingPath, setCheckingPath] = useState(false);
   const [browsingFolder, setBrowsingFolder] = useState(false);
+  const [browsingGDrive, setBrowsingGDrive] = useState(false);
+  const [gdriveFolderName, setGdriveFolderName] = useState<string | null>(null);
   const [fileHeaders, setFileHeaders] = useState<string[] | null>(null);
   const [loadingHeaders, setLoadingHeaders] = useState(false);
   const [tableCols, setTableCols] = useState<string[]>([]);
@@ -452,6 +604,11 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-bold text-sm font-mono text-foreground">{folder.table_name}</span>
+              {folder.source_type === 'gdrive' && (
+                <span className="text-[10px] bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded font-semibold flex items-center gap-0.5">
+                  <Cloud size={9} /> GDrive
+                </span>
+              )}
               {!folder.enabled && (
                 <span className="text-[10px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded font-medium">Nonaktif</span>
               )}
@@ -630,75 +787,122 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
             </div>
           </div>
 
-          {/* ── Lokasi Folder ── */}
+          {/* ── Sumber & Lokasi Folder ── */}
           <div className="border border-border rounded-lg overflow-hidden">
             <div className="flex items-center gap-2 px-4 py-3 bg-card">
-              <FolderSearch size={16} className="text-amber-600 shrink-0" />
+              {cfg.source_type === 'gdrive'
+                ? <Cloud size={16} className="text-blue-500 shrink-0" />
+                : <FolderSearch size={16} className="text-amber-600 shrink-0" />}
               <div className="flex-1 min-w-0">
-                <p className="text-sm font-semibold">Lokasi Folder</p>
-                <p className="text-xs text-muted-foreground">
-                  Tentukan di mana file upload disimpan. Kosongkan untuk gunakan lokasi default.
-                </p>
+                <p className="text-sm font-semibold">Sumber & Lokasi Folder</p>
+                <p className="text-xs text-muted-foreground">Pilih jenis penyimpanan dan lokasi file untuk sync.</p>
               </div>
             </div>
-            <div className="px-4 py-3 border-t border-border bg-amber-50/20 space-y-2">
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={cfg.folder_path}
-                  onChange={e => { setCfg(p => ({ ...p, folder_path: e.target.value })); setPathCheck(null); }}
-                  placeholder={`default: uploads/${folder.table_name}`}
-                  className="flex-1 px-3 py-1.5 text-xs font-mono border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/40 min-w-0"
-                />
-                <button
-                  onClick={() => setBrowsingFolder(true)}
-                  title="Browse folder di server"
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-border rounded-lg hover:bg-muted transition-colors whitespace-nowrap"
+            {/* Source type toggle */}
+            <div className="px-4 pt-3 pb-2 border-t border-border bg-muted/10 flex gap-2">
+              {([
+                { value: 'local' as const, label: '🖥 Lokal' },
+                { value: 'gdrive' as const, label: '☁️ Google Drive' },
+              ]).map(({ value, label }) => (
+                <button key={value}
+                  onClick={() => setCfg(p => ({ ...p, source_type: value }))}
+                  className={`flex-1 py-1.5 text-xs font-semibold rounded-md border transition-colors ${
+                    cfg.source_type === value
+                      ? value === 'local'
+                        ? 'bg-amber-100 border-amber-300 text-amber-700'
+                        : 'bg-blue-100 border-blue-300 text-blue-700'
+                      : 'border-border text-muted-foreground hover:bg-muted'
+                  }`}
                 >
-                  <FolderOpen size={11} /> Browse
+                  {label}
                 </button>
-                <button
-                  onClick={handleCheckPath}
-                  disabled={checkingPath || !cfg.folder_path.trim()}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-border rounded-lg hover:bg-muted transition-colors disabled:opacity-50 whitespace-nowrap"
-                >
-                  {checkingPath ? <Loader2 size={11} className="animate-spin" /> : <FolderSearch size={11} />}
-                  Cek
-                </button>
-              </div>
-              {browsingFolder && (
-                <FolderBrowserModal
-                  initial={cfg.folder_path.trim() || '/'}
-                  onSelect={p => { setCfg(prev => ({ ...prev, folder_path: p })); setPathCheck(null); }}
-                  onClose={() => setBrowsingFolder(false)}
-                />
-              )}
-              {/* path check result */}
-              {pathCheck && (
-                <div className={`flex items-start gap-2 text-xs px-3 py-2 rounded-lg border ${
-                  pathCheck.exists
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                    : 'bg-amber-50 border-amber-200 text-amber-700'
-                }`}>
-                  {pathCheck.exists
-                    ? <FolderCheck size={13} className="shrink-0 mt-0.5" />
-                    : <FolderX size={13} className="shrink-0 mt-0.5" />}
-                  <div>
-                    <span className="font-mono break-all">{pathCheck.resolved}</span>
-                    <span className="ml-2 font-semibold">
-                      {pathCheck.exists
-                        ? `— folder ada · ${pathCheck.fileCount} file`
-                        : '— folder belum ada, akan dibuat saat Simpan'}
-                    </span>
-                  </div>
+              ))}
+            </div>
+
+            {/* Local path section */}
+            {cfg.source_type === 'local' && (
+              <div className="px-4 py-3 border-t border-border bg-amber-50/20 space-y-2">
+                <div className="flex gap-2">
+                  <input type="text" value={cfg.folder_path}
+                    onChange={e => { setCfg(p => ({ ...p, folder_path: e.target.value })); setPathCheck(null); }}
+                    placeholder={`default: uploads/${folder.table_name}`}
+                    className="flex-1 px-3 py-1.5 text-xs font-mono border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/40 min-w-0"
+                  />
+                  <button onClick={() => setBrowsingFolder(true)} title="Browse folder di server"
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-border rounded-lg hover:bg-muted transition-colors whitespace-nowrap">
+                    <FolderOpen size={11} /> Browse
+                  </button>
+                  <button onClick={handleCheckPath} disabled={checkingPath || !cfg.folder_path.trim()}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-border rounded-lg hover:bg-muted transition-colors disabled:opacity-50 whitespace-nowrap">
+                    {checkingPath ? <Loader2 size={11} className="animate-spin" /> : <FolderSearch size={11} />} Cek
+                  </button>
                 </div>
-              )}
-              {!cfg.folder_path.trim() && (
-                <p className="text-[10px] text-muted-foreground font-mono">
-                  Lokasi aktif: <span className="text-foreground">uploads/{folder.table_name}</span>
+                {browsingFolder && (
+                  <FolderBrowserModal
+                    initial={cfg.folder_path.trim() || '/'}
+                    onSelect={p => { setCfg(prev => ({ ...prev, folder_path: p })); setPathCheck(null); }}
+                    onClose={() => setBrowsingFolder(false)}
+                  />
+                )}
+                {pathCheck && (
+                  <div className={`flex items-start gap-2 text-xs px-3 py-2 rounded-lg border ${
+                    pathCheck.exists ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-amber-50 border-amber-200 text-amber-700'
+                  }`}>
+                    {pathCheck.exists ? <FolderCheck size={13} className="shrink-0 mt-0.5" /> : <FolderX size={13} className="shrink-0 mt-0.5" />}
+                    <div>
+                      <span className="font-mono break-all">{pathCheck.resolved}</span>
+                      <span className="ml-2 font-semibold">
+                        {pathCheck.exists ? `— folder ada · ${pathCheck.fileCount} file` : '— folder belum ada, akan dibuat saat Simpan'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+                {!cfg.folder_path.trim() && (
+                  <p className="text-[10px] text-muted-foreground font-mono">
+                    Lokasi aktif: <span className="text-foreground">uploads/{folder.table_name}</span>
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Google Drive section */}
+            {cfg.source_type === 'gdrive' && (
+              <div className="px-4 py-3 border-t border-border bg-blue-50/20 space-y-2">
+                <p className="text-xs font-semibold text-blue-700 flex items-center gap-1">
+                  <Cloud size={11} /> Folder Google Drive
                 </p>
-              )}
-            </div>
+                {cfg.gdrive_folder_id ? (
+                  <div className="flex items-center gap-2 p-2.5 rounded-lg bg-blue-50 border border-blue-200">
+                    <FolderOpen size={14} className="text-blue-600 shrink-0" />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs font-semibold text-blue-800 truncate">{gdriveFolderName ?? cfg.gdrive_folder_id}</p>
+                      {gdriveFolderName && <p className="text-[10px] text-blue-500 font-mono truncate">{cfg.gdrive_folder_id}</p>}
+                    </div>
+                    <button onClick={() => setBrowsingGDrive(true)}
+                      className="shrink-0 px-2 py-1 text-[10px] font-semibold border border-blue-300 text-blue-700 rounded hover:bg-blue-100 transition-colors">
+                      Ganti
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <p className="text-xs text-muted-foreground">
+                      Belum ada folder dipilih. Klik Browse atau biarkan kosong untuk membuat folder otomatis dengan nama "{folder.table_name}".
+                    </p>
+                    <button onClick={() => setBrowsingGDrive(true)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-blue-300 text-blue-700 bg-blue-50 rounded-lg hover:bg-blue-100 transition-colors">
+                      <Cloud size={11} /> Browse Google Drive
+                    </button>
+                  </div>
+                )}
+                {browsingGDrive && (
+                  <GDriveFolderBrowserModal
+                    initial={cfg.gdrive_folder_id}
+                    onSelect={(id, name) => { setCfg(p => ({ ...p, gdrive_folder_id: id })); setGdriveFolderName(name); }}
+                    onClose={() => setBrowsingGDrive(false)}
+                  />
+                )}
+              </div>
+            )}
           </div>
 
           {/* ── Pemetaan Kolom ── */}

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import {
   Settings as SettingsIcon, Mail, Save, TestTube2,
   Loader2, CheckCircle, XCircle, Eye, EyeOff, ToggleLeft, ToggleRight,
+  Cloud,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
@@ -12,6 +13,12 @@ interface SmtpConfig {
   host: string; port: number; username: string;
   from_email: string; from_name: string;
   use_tls: boolean; enabled: boolean; has_password: boolean;
+}
+
+interface GDriveConfig {
+  root_folder_id: string;
+  enabled: boolean;
+  has_credentials: boolean;
 }
 
 async function api(method: string, path: string, body?: any) {
@@ -60,17 +67,50 @@ export default function Settings() {
   });
   const [password, setPassword] = useState("");
 
+  // Google Drive state
+  const [gdCfg, setGdCfg] = useState<GDriveConfig>({ root_folder_id: "", enabled: false, has_credentials: false });
+  const [gdJson, setGdJson] = useState("");
+  const [gdSaving, setGdSaving] = useState(false);
+  const [gdTesting, setGdTesting] = useState(false);
+  const [gdTestResult, setGdTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [showGdJson, setShowGdJson] = useState(false);
+
   useEffect(() => {
-    (async () => {
-      try {
-        const data = await api("GET", "/settings/smtp");
-        if (data) setCfg(data);
-      } catch (e: any) { toast.error(e.message); }
-      finally { setLoading(false); }
-    })();
+    Promise.all([
+      api("GET", "/settings/smtp").then(d => { if (d) setCfg(d); }).catch(() => {}),
+      api("GET", "/settings/gdrive").then(d => { if (d) setGdCfg(d); }).catch(() => {}),
+    ]).finally(() => setLoading(false));
   }, []);
 
   const set = (key: keyof SmtpConfig, val: any) => setCfg(p => ({ ...p, [key]: val }));
+
+  const handleGdSave = async () => {
+    setGdSaving(true);
+    try {
+      await api("PUT", "/settings/gdrive", {
+        rootFolderId: gdCfg.root_folder_id,
+        enabled: gdCfg.enabled,
+        ...(gdJson.trim() ? { serviceAccountJson: gdJson.trim() } : {}),
+      });
+      toast.success("Pengaturan Google Drive disimpan");
+      setGdJson("");
+      setGdCfg(p => ({ ...p, has_credentials: p.has_credentials || gdJson.trim().length > 0 }));
+      setGdTestResult(null);
+    } catch (e: any) { toast.error(e.message); }
+    finally { setGdSaving(false); }
+  };
+
+  const handleGdTest = async () => {
+    setGdTesting(true); setGdTestResult(null);
+    try {
+      const r = await api("POST", "/settings/gdrive/test", {});
+      setGdTestResult({ ok: true, msg: r.message });
+      toast.success(r.message);
+    } catch (e: any) {
+      setGdTestResult({ ok: false, msg: e.message });
+      toast.error(e.message);
+    } finally { setGdTesting(false); }
+  };
 
   const handleSave = async () => {
     setSaving(true);
@@ -207,6 +247,101 @@ export default function Settings() {
                 </div>
               </div>
             )}
+          </div>
+
+          {/* ── Google Drive Card ──────────────────────────────────────── */}
+          <div className="bg-card border border-border rounded-2xl shadow-sm overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-border bg-muted/20">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-blue-100 text-blue-600 flex items-center justify-center">
+                  <Cloud size={18} />
+                </div>
+                <div>
+                  <h2 className="font-bold text-base">Google Drive</h2>
+                  <p className="text-xs text-muted-foreground">Sync data tabel dari folder Google Drive</p>
+                </div>
+              </div>
+              <button onClick={() => setGdCfg(p => ({ ...p, enabled: !p.enabled }))}
+                className={`flex items-center gap-2 text-sm font-semibold px-3 py-1.5 rounded-lg transition-all ${
+                  gdCfg.enabled ? "bg-blue-100 text-blue-700" : "bg-muted text-muted-foreground"
+                }`}>
+                {gdCfg.enabled ? <><ToggleRight size={18} /> Aktif</> : <><ToggleLeft size={18} /> Nonaktif</>}
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5">
+              {/* Status indicator */}
+              {gdCfg.has_credentials ? (
+                <div className="flex items-center gap-2 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm">
+                  <CheckCircle size={15} /> Service account sudah terkonfigurasi — upload JSON baru untuk mengganti
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-700 text-sm">
+                  <XCircle size={15} /> Belum ada service account — upload JSON key untuk mengaktifkan GDrive sync
+                </div>
+              )}
+
+              {/* Service Account JSON */}
+              <div>
+                <label className="text-sm font-semibold mb-1.5 block">
+                  Service Account JSON Key
+                  {gdCfg.has_credentials && <span className="text-xs font-normal text-muted-foreground ml-1">(kosongkan untuk tetap pakai yang lama)</span>}
+                </label>
+                <div className="relative">
+                  <textarea
+                    value={gdJson}
+                    onChange={e => setGdJson(e.target.value)}
+                    rows={showGdJson ? 8 : 3}
+                    placeholder={'{\n  "type": "service_account",\n  "project_id": "...",\n  ...'}
+                    className="w-full px-3 py-2 border border-border rounded-lg text-xs font-mono bg-background focus:outline-none focus:ring-2 focus:ring-primary/40 resize-none"
+                  />
+                  <button type="button" onClick={() => setShowGdJson(p => !p)}
+                    className="absolute right-2 top-2 text-muted-foreground hover:text-foreground">
+                    {showGdJson ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
+                <p className="text-xs text-muted-foreground mt-1">
+                  Download dari Google Cloud Console → Service Accounts → Keys → Create Key (JSON).
+                  Pastikan service account memiliki akses ke folder root Google Drive.
+                </p>
+              </div>
+
+              {/* Root Folder ID */}
+              <div>
+                <label className="text-sm font-semibold mb-1.5 block">Root Folder ID</label>
+                <input
+                  value={gdCfg.root_folder_id}
+                  onChange={e => setGdCfg(p => ({ ...p, root_folder_id: e.target.value }))}
+                  placeholder="1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgVE2upms"
+                  className="w-full px-3 py-2 border border-border rounded-lg text-sm font-mono bg-background focus:outline-none focus:ring-2 focus:ring-primary/40"
+                />
+                <p className="text-xs text-muted-foreground mt-1">
+                  Salin ID folder dari URL Google Drive: drive.google.com/drive/folders/<strong>ID_DI_SINI</strong>.
+                  Subfolder akan dibuat otomatis di sini untuk setiap tabel.
+                </p>
+              </div>
+
+              {/* Actions */}
+              <div className="flex items-center justify-between pt-2 border-t border-border">
+                <button onClick={handleGdTest} disabled={gdTesting || !gdCfg.has_credentials}
+                  className="flex items-center gap-2 px-4 py-2.5 border border-blue-300 bg-blue-50 text-blue-800 rounded-lg font-semibold text-sm hover:bg-blue-100 disabled:opacity-60 transition-all">
+                  {gdTesting ? <><Loader2 size={14} className="animate-spin" />Menguji…</> : <><TestTube2 size={14} />Test Koneksi</>}
+                </button>
+                <button onClick={handleGdSave} disabled={gdSaving}
+                  className="flex items-center gap-2 bg-primary text-primary-foreground px-5 py-2.5 rounded-lg font-semibold text-sm hover:bg-primary/90 disabled:opacity-60 transition-all shadow">
+                  {gdSaving ? <><Loader2 size={15} className="animate-spin" />Menyimpan…</> : <><Save size={15} />Simpan</>}
+                </button>
+              </div>
+
+              {gdTestResult && (
+                <div className={`flex items-center gap-2 p-3 rounded-lg text-sm font-medium ${
+                  gdTestResult.ok ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-red-50 text-red-700 border border-red-200"
+                }`}>
+                  {gdTestResult.ok ? <CheckCircle size={16} /> : <XCircle size={16} />}
+                  {gdTestResult.msg}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* ── Test SMTP Card ─────────────────────────────────────────── */}

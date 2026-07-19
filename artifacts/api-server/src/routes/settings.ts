@@ -98,4 +98,67 @@ router.post("/smtp/test", requireAuth, adminOnly, async (req, res) => {
   }
 });
 
+/* ── GET /settings/gdrive ── return config (never exposes full key) ──────── */
+router.get("/gdrive", requireAuth, adminOnly, async (_req, res) => {
+  const r = await pool.query(
+    `SELECT id, root_folder_id, enabled, updated_at,
+            (service_account_json <> '') AS has_credentials
+     FROM gdrive_settings LIMIT 1`
+  );
+  res.json(r.rows[0] ?? null);
+});
+
+/* ── PUT /settings/gdrive ── update config ───────────────────────────────── */
+router.put("/gdrive", requireAuth, adminOnly, async (req, res) => {
+  const { serviceAccountJson, rootFolderId, enabled = false } = req.body ?? {};
+  const existing = await pool.query("SELECT id FROM gdrive_settings LIMIT 1");
+  if (existing.rows.length) {
+    const params: (string | boolean | number)[] = [
+      Boolean(enabled),
+      (rootFolderId ?? "").trim(),
+      req.session.userId!,
+    ];
+    let jsonClause = "";
+    if (serviceAccountJson && serviceAccountJson.trim()) {
+      jsonClause = ", service_account_json = $4";
+      params.push(serviceAccountJson.trim());
+    }
+    await pool.query(
+      `UPDATE gdrive_settings SET enabled=$1, root_folder_id=$2, updated_at=NOW(), updated_by=$3${jsonClause} WHERE id=${existing.rows[0].id}`,
+      params
+    );
+  } else {
+    await pool.query(
+      `INSERT INTO gdrive_settings (service_account_json, root_folder_id, enabled, updated_by)
+       VALUES ($1, $2, $3, $4)`,
+      [
+        (serviceAccountJson ?? "").trim(),
+        (rootFolderId ?? "").trim(),
+        Boolean(enabled),
+        req.session.userId!,
+      ]
+    );
+  }
+  await logActivity({ req, action: "UPDATE_GDRIVE_SETTINGS", category: "settings", entityType: "gdrive" });
+  res.json({ ok: true });
+});
+
+/* ── POST /settings/gdrive/test ── test GDrive connection ─────────────────  */
+router.post("/gdrive/test", requireAuth, adminOnly, async (req, res) => {
+  try {
+    const { getGDriveSettings, buildGDriveAuth, listGDriveFolders } = await import("../lib/gdriveSync");
+    const cfg = await getGDriveSettings();
+    if (!cfg || !cfg.service_account_json || !cfg.root_folder_id) {
+      res.status(400).json({ error: "Konfigurasi Google Drive belum lengkap — isi Service Account JSON dan Root Folder ID" });
+      return;
+    }
+    const auth    = buildGDriveAuth(cfg.service_account_json);
+    const folders = await listGDriveFolders(auth, cfg.root_folder_id);
+    await logActivity({ req, action: "TEST_GDRIVE", category: "settings", details: { result: "success", folderCount: folders.length } });
+    res.json({ ok: true, message: `Koneksi berhasil — ${folders.length} subfolder ditemukan di root folder` });
+  } catch (err: any) {
+    res.status(400).json({ error: `Koneksi gagal: ${err.message}` });
+  }
+});
+
 export default router;

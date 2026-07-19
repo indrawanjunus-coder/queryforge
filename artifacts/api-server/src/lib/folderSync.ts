@@ -3,6 +3,7 @@ import * as path from "path";
 import { parse } from "csv-parse/sync";
 import * as XLSX from "xlsx";
 import { pool } from "@workspace/db";
+import { getGDriveSettings, buildGDriveAuth, listGDriveFiles, downloadGDriveFile, findOrCreateFolder } from "./gdriveSync";
 
 export const UPLOADS_DIR = path.join(process.cwd(), "uploads");
 
@@ -149,6 +150,23 @@ export async function initFolderSync(): Promise<void> {
     ALTER TABLE table_sync_config
       ADD COLUMN IF NOT EXISTS column_mapping JSONB DEFAULT '[]'::jsonb
   `);
+  // Add Google Drive source_type and folder ID columns (safe to re-run)
+  await pool.query(`
+    ALTER TABLE table_sync_config
+      ADD COLUMN IF NOT EXISTS source_type      TEXT NOT NULL DEFAULT 'local',
+      ADD COLUMN IF NOT EXISTS gdrive_folder_id TEXT
+  `);
+  // Create Google Drive settings table (safe to re-run)
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS gdrive_settings (
+      id                   SERIAL PRIMARY KEY,
+      service_account_json TEXT    NOT NULL DEFAULT '',
+      root_folder_id       TEXT    NOT NULL DEFAULT '',
+      enabled              BOOLEAN NOT NULL DEFAULT false,
+      updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_by           INTEGER
+    )
+  `);
   // Widen / relax constraints for pemasukan_bahan_baku SAP export format
   await pool.query(`
     ALTER TABLE IF EXISTS pemasukan_bahan_baku
@@ -230,7 +248,7 @@ export function startScheduler(
 
     // Step 2: claim folders that are still due (overdue ≤ 1 interval, or
     // next_sync_at IS NULL meaning never scheduled yet).
-    const claimed = await pool.query<{ table_name: string; sync_mode: string; folder_path: string | null }>(
+    const claimed = await pool.query<{ table_name: string; sync_mode: string; folder_path: string | null; source_type: string | null; gdrive_folder_id: string | null }>(
       `UPDATE table_sync_config
        SET next_sync_at = NOW() + (cron_interval_minutes * INTERVAL '1 minute'),
            updated_at   = NOW()
@@ -238,7 +256,7 @@ export function startScheduler(
          AND cron_enabled          = true
          AND cron_interval_minutes > 0
          AND (next_sync_at IS NULL OR next_sync_at <= NOW())
-       RETURNING table_name, sync_mode, folder_path`
+       RETURNING table_name, sync_mode, folder_path, source_type, gdrive_folder_id`
     );
 
     // Step 3: sync claimed folders one-by-one with a stagger delay between them
@@ -251,7 +269,7 @@ export function startScheduler(
       let result: Awaited<ReturnType<typeof syncTableFromFolder>>;
       try {
         result = await withTimeout(
-          syncTableFromFolder(row.table_name, mode, row.folder_path),
+          syncTableFromFolder(row.table_name, mode, row.folder_path, row.source_type, row.gdrive_folder_id),
           FOLDER_SYNC_TIMEOUT_MS,
           row.table_name
         );
@@ -274,7 +292,7 @@ export function startScheduler(
   async function regularTick() {
     // Atomically claim all due rows in one statement — no second tick can
     // claim the same rows because next_sync_at is already advanced.
-    const claimed = await pool.query<{ table_name: string; sync_mode: string; folder_path: string | null }>(
+    const claimed = await pool.query<{ table_name: string; sync_mode: string; folder_path: string | null; source_type: string | null; gdrive_folder_id: string | null }>(
       `UPDATE table_sync_config
        SET next_sync_at = NOW() + (cron_interval_minutes * INTERVAL '1 minute'),
            updated_at   = NOW()
@@ -282,7 +300,7 @@ export function startScheduler(
          AND cron_enabled          = true
          AND cron_interval_minutes > 0
          AND (next_sync_at IS NULL OR next_sync_at <= NOW())
-       RETURNING table_name, sync_mode, folder_path`
+       RETURNING table_name, sync_mode, folder_path, source_type, gdrive_folder_id`
     );
 
     for (const row of claimed.rows) {
@@ -290,7 +308,7 @@ export function startScheduler(
       let result: Awaited<ReturnType<typeof syncTableFromFolder>>;
       try {
         result = await withTimeout(
-          syncTableFromFolder(row.table_name, mode, row.folder_path),
+          syncTableFromFolder(row.table_name, mode, row.folder_path, row.source_type, row.gdrive_folder_id),
           FOLDER_SYNC_TIMEOUT_MS,
           row.table_name
         );
@@ -338,6 +356,7 @@ export interface ColMapping {
   fileCol: string;      // source column name in the file (ignored when formula is set)
   tableCol: string;     // target column in the DB table
   formula?: string;     // optional arithmetic expression over file column names, e.g. "InQty - OutQty"
+  staticValue?: string; // literal value inserted for every row
 }
 
 /**
@@ -412,25 +431,45 @@ function evalFormula(
   return Number.isInteger(result) ? String(result) : parseFloat(result.toFixed(10)).toString();
 }
 
-/** Sync table data from the latest file in its folder */
+/** Sync table data from the latest file in its folder (local or Google Drive) */
 export async function syncTableFromFolder(
   tableName: string,
   mode: "replace" | "append",
-  folderPath?: string | null
+  folderPath?: string | null,
+  sourceType?: string | null,
+  gdriveFolderId?: string | null,
 ): Promise<{ ok: boolean; inserted: number; deleted?: number; file: string; error?: string }> {
-  const tableDir = getEffectiveFolderPath(tableName, folderPath);
-  const files = listFolderFiles(tableName, folderPath);
-  if (files.length === 0) {
-    return { ok: false, inserted: 0, file: "", error: "Tidak ada file di folder" };
+  let buf: Buffer;
+  let latestName: string;
+
+  if (sourceType === "gdrive") {
+    try {
+      const gdCfg = await getGDriveSettings();
+      if (!gdCfg) return { ok: false, inserted: 0, file: "", error: "Google Drive belum dikonfigurasi di Pengaturan" };
+      const auth   = buildGDriveAuth(gdCfg.service_account_json);
+      const fid    = gdriveFolderId || await findOrCreateFolder(auth, tableName, gdCfg.root_folder_id);
+      const gfiles = await listGDriveFiles(auth, fid);
+      if (gfiles.length === 0) return { ok: false, inserted: 0, file: "", error: "Tidak ada file di folder Google Drive" };
+      const latest = gfiles[0];
+      buf        = await downloadGDriveFile(auth, latest.id);
+      latestName = latest.name;
+    } catch (err: any) {
+      return { ok: false, inserted: 0, file: "", error: "GDrive error: " + err.message };
+    }
+  } else {
+    const files = listFolderFiles(tableName, folderPath);
+    if (files.length === 0) return { ok: false, inserted: 0, file: "", error: "Tidak ada file di folder" };
+    const latest   = files[0];
+    const tableDir = getEffectiveFolderPath(tableName, folderPath);
+    const filePath = path.resolve(tableDir, latest.name);
+    buf        = fs.readFileSync(filePath);
+    latestName = latest.name;
   }
 
-  const latest   = files[0];
-  const filePath = path.resolve(tableDir, latest.name);
-  const buf      = fs.readFileSync(filePath);
-  const { headers, rows } = parseFileBuffer(buf, latest.name);
+  const { headers, rows } = parseFileBuffer(buf, latestName);
 
-  if (headers.length === 0) return { ok: false, inserted: 0, file: latest.name, error: "File tidak memiliki header" };
-  if (rows.length === 0)    return { ok: false, inserted: 0, file: latest.name, error: "File tidak memiliki data" };
+  if (headers.length === 0) return { ok: false, inserted: 0, file: latestName, error: "File tidak memiliki header" };
+  if (rows.length === 0)    return { ok: false, inserted: 0, file: latestName, error: "File tidak memiliki data" };
 
   // Load column mapping from config
   const cfgRow = await pool.query<{ column_mapping: ColMapping[] | null }>(
@@ -485,7 +524,7 @@ export async function syncTableFromFolder(
   const matchedCols = [...directMatchedCols, ...formulaMatchedCols, ...staticMatchedCols];
 
   if (matchedCols.length === 0) {
-    return { ok: false, inserted: 0, file: latest.name, error: "Tidak ada kolom di file yang cocok dengan kolom tabel" };
+    return { ok: false, inserted: 0, file: latestName, error: "Tidak ada kolom di file yang cocok dengan kolom tabel" };
   }
 
   const client = await pool.connect();
@@ -570,13 +609,13 @@ export async function syncTableFromFolder(
       `UPDATE table_sync_config
        SET last_synced_at=NOW(), last_file=$1, last_row_count=$2, updated_at=NOW()
        WHERE table_name=$3`,
-      [latest.name, inserted, tableName]
+      [latestName, inserted, tableName]
     );
 
-    return { ok: true, inserted, deleted, file: latest.name };
+    return { ok: true, inserted, deleted, file: latestName };
   } catch (err: any) {
     await client.query("ROLLBACK");
-    return { ok: false, inserted: 0, file: latest.name, error: err.message };
+    return { ok: false, inserted: 0, file: latestName, error: err.message };
   } finally {
     client.release();
   }
