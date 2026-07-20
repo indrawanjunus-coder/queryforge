@@ -782,11 +782,53 @@ export default function ReportLayoutEditor() {
       const marginX = 22;
       const contentW = pageW - marginX * 2;
 
-      // Render free elements sorted by Y for top-to-bottom PDF flow
-      let y = marginX;
-      const sorted = [...freeEls].sort((a, b) => a.y - b.y);
+      // Build a unified render queue sorted by canvas Y so PDF order matches visual layout.
+      // Both free elements and the data table participate in the sort.
+      type RenderItem =
+        | { kind: 'free'; el: FreeEl; canvasY: number }
+        | { kind: 'datatable'; canvasY: number };
 
-      for (const el of sorted) {
+      const renderQueue: RenderItem[] = [
+        ...freeEls.map(el => ({ kind: 'free' as const, el, canvasY: el.y })),
+        ...(showTable && columnEls.length > 0
+          ? [{ kind: 'datatable' as const, canvasY: tableY }]
+          : []),
+      ];
+      renderQueue.sort((a, b) => a.canvasY - b.canvasY);
+
+      let y = marginX;
+
+      for (const item of renderQueue) {
+        if (item.kind === 'datatable') {
+          // ── Tabel Data (query-driven) ──
+          const rows = (data.rows ?? []) as Record<string, any>[];
+          const head = showTableHeader ? [columnEls.map(c => c.label || c.columnKey || '')] : undefined;
+          const body = rows.map(row => columnEls.map(c => {
+            const v = row[c.columnKey];
+            if (v == null) return '';
+            if (c.format === 'number')   return Number(v).toLocaleString('id-ID', { maximumFractionDigits: 0 });
+            if (c.format === 'decimal2') return Number(v).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            return String(v);
+          }));
+          const totalPx = columnEls.reduce((s, c) => s + (c.width ?? 140), 0);
+          const colStyles: Record<number, any> = {};
+          columnEls.forEach((c, i) => {
+            colStyles[i] = { halign: c.align === 'right' ? 'right' : c.align === 'center' ? 'center' : 'left', cellWidth: contentW * ((c.width ?? 140) / totalPx) };
+          });
+          autoTable(doc, {
+            startY: y + 2, head, body, columnStyles: colStyles, tableWidth: contentW,
+            margin: { left: marginX, right: marginX },
+            styles: { fontSize: 8, cellPadding: 1.8, overflow: 'ellipsize' },
+            headStyles: { fillColor: [240, 240, 240], textColor: [30, 30, 30], fontStyle: 'bold', lineColor: [200, 200, 200], lineWidth: 0.2 },
+            bodyStyles: { textColor: [40, 40, 40] },
+            alternateRowStyles: { fillColor: [249, 249, 249] },
+          });
+          y = (doc as any).lastAutoTable.finalY + 5;
+          continue;
+        }
+
+        // ── Free elements ──
+        const el = item.el;
         if (el.type === 'static-text') {
           const fs = el.size === 'xl' ? 18 : el.size === 'lg' ? 14 : el.size === 'sm' ? 8 : 11;
           doc.setFontSize(fs); doc.setFont('helvetica', el.bold ? 'bold' : 'normal'); doc.setTextColor(26, 26, 26);
@@ -828,31 +870,6 @@ export default function ReportLayoutEditor() {
           });
           y = (doc as any).lastAutoTable.finalY + 5;
         }
-      }
-
-      if (showTable && columnEls.length > 0) {
-        const rows = (data.rows ?? []) as Record<string, any>[];
-        const head = showTableHeader ? [columnEls.map(c => c.label || c.columnKey || '')] : undefined;
-        const body = rows.map(row => columnEls.map(c => {
-          const v = row[c.columnKey];
-          if (v == null) return '';
-          if (c.format === 'number')   return Number(v).toLocaleString('id-ID', { maximumFractionDigits: 0 });
-          if (c.format === 'decimal2') return Number(v).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-          return String(v);
-        }));
-        const totalPx = columnEls.reduce((s, c) => s + (c.width ?? 140), 0);
-        const colStyles: Record<number, any> = {};
-        columnEls.forEach((c, i) => {
-          colStyles[i] = { halign: c.align === 'right' ? 'right' : c.align === 'center' ? 'center' : 'left', cellWidth: contentW * ((c.width ?? 140) / totalPx) };
-        });
-        autoTable(doc, {
-          startY: y + 2, head, body, columnStyles: colStyles, tableWidth: contentW,
-          margin: { left: marginX, right: marginX },
-          styles: { fontSize: 8, cellPadding: 1.8, overflow: 'ellipsize' },
-          headStyles: { fillColor: [240, 240, 240], textColor: [30, 30, 30], fontStyle: 'bold', lineColor: [200, 200, 200], lineWidth: 0.2 },
-          bodyStyles: { textColor: [40, 40, 40] },
-          alternateRowStyles: { fillColor: [249, 249, 249] },
-        });
       }
 
       const safeName = (report?.name ?? 'laporan').replace(/[^\w\-]/g, '_');
