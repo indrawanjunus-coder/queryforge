@@ -1,11 +1,35 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+/**
+ * ReportLayoutEditor — WYSIWYG A4 layout editor
+ *
+ * Three panels:
+ *  Left   (220px) — element palette + available columns
+ *  Center (flex)  — A4 paper canvas with @dnd-kit drag-and-drop
+ *  Right  (280px) — properties panel for selected element
+ *
+ * Two DnD zones inside the canvas:
+ *  • Header zone (vertical)  — non-column elements (logo, text, divider, spacer, date)
+ *  • Table zone  (horizontal) — column elements as draggable table headers
+ *
+ * Print: opens a new window with actual query data + layout applied, then window.print()
+ */
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useRoute, Link } from 'wouter';
 import { useGetReport } from '@workspace/api-client-react';
 import {
-  ArrowLeft, Plus, Trash2, GripVertical, Type, Image, Minus,
-  Save, Eye, Columns, Calendar, LayoutDashboard, ChevronDown,
-  ChevronUp, RefreshCcw, ArrowUpDown,
+  ArrowLeft, Type, Image as ImageIcon, Minus, Calendar, Columns,
+  GripVertical, Trash2, Save, Printer, RefreshCcw, X, Plus,
+  ArrowUpDown, Settings2, ChevronLeft, ChevronRight,
 } from 'lucide-react';
+import {
+  DndContext, DragOverlay, closestCenter,
+  PointerSensor, useSensor, useSensors,
+  type DragEndEvent, type DragStartEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext, verticalListSortingStrategy, horizontalListSortingStrategy,
+  useSortable, arrayMove,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import { toast } from 'sonner';
 import { useAuth, canCreate } from '../context/AuthContext';
 
@@ -16,30 +40,19 @@ const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
 // ─────────────────────────────────────────────────────────────────────────────
 type ElementType = 'column' | 'static-text' | 'logo' | 'divider' | 'spacer' | 'print-date';
 
-interface BaseEl { id: string; type: ElementType; }
-
-interface ColumnEl extends BaseEl {
-  type: 'column'; columnKey: string; label?: string;
-  align?: 'left' | 'center' | 'right'; format?: 'text' | 'number' | 'decimal2';
-}
-interface StaticTextEl extends BaseEl {
-  type: 'static-text'; text: string;
-  bold?: boolean; size?: 'sm' | 'base' | 'lg' | 'xl';
-}
-interface LogoEl extends BaseEl {
-  type: 'logo'; dataUrl?: string;
-  height?: number; align?: 'left' | 'center' | 'right';
-}
-interface DividerEl  extends BaseEl { type: 'divider'; }
-interface SpacerEl   extends BaseEl { type: 'spacer'; height?: number; }
-interface PrintDateEl extends BaseEl { type: 'print-date'; label?: string; }
+interface ColumnEl    { id: string; type: 'column'; columnKey: string; label?: string; align?: 'left'|'center'|'right'; format?: 'text'|'number'|'decimal2'; }
+interface StaticTextEl{ id: string; type: 'static-text'; text: string; bold?: boolean; size?: 'sm'|'base'|'lg'|'xl'; align?: 'left'|'center'|'right'; }
+interface LogoEl      { id: string; type: 'logo'; dataUrl?: string; height?: number; align?: 'left'|'center'|'right'; }
+interface DividerEl   { id: string; type: 'divider'; }
+interface SpacerEl    { id: string; type: 'spacer'; height?: number; }
+interface PrintDateEl { id: string; type: 'print-date'; label?: string; align?: 'left'|'center'|'right'; }
 
 type LayoutEl = ColumnEl | StaticTextEl | LogoEl | DividerEl | SpacerEl | PrintDateEl;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
-function genId() { return Math.random().toString(36).slice(2, 10); }
+const genId = () => Math.random().toString(36).slice(2, 10);
 
 function getAvailableCols(report: any): { key: string; label: string }[] {
   if (!report) return [];
@@ -50,301 +63,396 @@ function getAvailableCols(report: any): { key: string; label: string }[] {
       if (!cols.some(c => c.key === key)) cols.push({ key, label: key });
     }
   }
-  for (const formula of (report.formulas as any[]) ?? []) {
-    const key = formula.alias || formula.name;
+  for (const fm of (report.formulas as any[]) ?? []) {
+    const key = fm.alias || fm.name;
     if (key && !cols.some(c => c.key === key)) cols.push({ key, label: key });
   }
   return cols;
 }
 
-function makeDefault(type: ElementType, availCols: { key: string }[]): LayoutEl {
+function makeDefault(type: Exclude<ElementType, 'column'>): LayoutEl {
   const id = genId();
   switch (type) {
-    case 'column':      return { id, type: 'column', columnKey: availCols[0]?.key ?? '', label: '', align: 'left', format: 'text' };
-    case 'static-text': return { id, type: 'static-text', text: 'Judul Laporan', bold: true, size: 'lg' };
-    case 'logo':        return { id, type: 'logo', height: 60, align: 'left' };
-    case 'divider':     return { id, type: 'divider' };
-    case 'spacer':      return { id, type: 'spacer', height: 16 };
-    case 'print-date':  return { id, type: 'print-date', label: 'Dicetak pada:' };
+    case 'static-text': return { id, type, text: 'Judul Laporan', bold: true, size: 'xl', align: 'left' };
+    case 'logo':        return { id, type, height: 56, align: 'left' };
+    case 'divider':     return { id, type };
+    case 'spacer':      return { id, type, height: 16 };
+    case 'print-date':  return { id, type, label: 'Dicetak pada:', align: 'left' };
   }
 }
 
-function elSummary(el: LayoutEl): string {
-  switch (el.type) {
-    case 'column':      return el.columnKey ? `Kolom: ${el.label || el.columnKey}` : '(pilih kolom)';
-    case 'static-text': return el.text ? `"${el.text}"` : '(teks kosong)';
-    case 'logo':        return el.dataUrl ? 'Gambar tersimpan ✓' : '(belum ada gambar)';
-    case 'divider':     return '─────────────────────';
-    case 'spacer':      return `Jarak ${el.height ?? 16}px`;
-    case 'print-date':  return `${el.label || 'Dicetak pada:'} [tanggal]`;
-  }
-}
-
-function fmtValue(value: any, format = 'text'): string {
-  if (value === null || value === undefined) return '';
+function fmtV(value: any, format = 'text'): string {
+  if (value == null) return '';
   if (format === 'number')   return isNaN(+value) ? String(value) : new Intl.NumberFormat('id-ID').format(+value);
   if (format === 'decimal2') return isNaN(+value) ? String(value) : new Intl.NumberFormat('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(+value);
   return String(value);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Constants
-// ─────────────────────────────────────────────────────────────────────────────
-const TOOLBAR_TYPES: { type: ElementType; label: string; desc: string; icon: React.ReactNode }[] = [
-  { type: 'static-text', label: 'Teks Statis',   desc: 'Judul atau label tetap',       icon: <Type size={15}/> },
-  { type: 'logo',        label: 'Logo',           desc: 'Gambar/logo perusahaan',       icon: <Image size={15}/> },
-  { type: 'divider',     label: 'Garis Pemisah',  desc: 'Garis horizontal antar bagian',icon: <Minus size={15}/> },
-  { type: 'spacer',      label: 'Spacer',         desc: 'Baris kosong / jarak vertikal',icon: <ArrowUpDown size={15}/> },
-  { type: 'print-date',  label: 'Tanggal Cetak',  desc: 'Tanggal otomatis saat cetak',  icon: <Calendar size={15}/> },
-];
-
-const TYPE_META: Record<ElementType, { label: string; bg: string; icon: React.ReactNode }> = {
-  'column':      { label: 'Kolom',       bg: 'bg-primary/10 text-primary',       icon: <Columns size={13}/> },
-  'static-text': { label: 'Teks',        bg: 'bg-violet-100 text-violet-700',    icon: <Type size={13}/> },
-  'logo':        { label: 'Logo',        bg: 'bg-emerald-100 text-emerald-700',  icon: <Image size={13}/> },
-  'divider':     { label: 'Garis',       bg: 'bg-muted text-muted-foreground',   icon: <Minus size={13}/> },
-  'spacer':      { label: 'Spacer',      bg: 'bg-sky-100 text-sky-700',          icon: <ArrowUpDown size={13}/> },
-  'print-date':  { label: 'Tgl. Cetak', bg: 'bg-amber-100 text-amber-700',      icon: <Calendar size={13}/> },
+const SAMPLE_VALUES: Record<string, string> = {
+  text: '–', number: '1.234', decimal2: '1.234,56',
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Sub-components
+// Print HTML builder
 // ─────────────────────────────────────────────────────────────────────────────
+function buildPrintHTML(elements: LayoutEl[], data: { columns: string[]; rows: any[] }, reportName: string): string {
+  const headerEls = elements.filter(e => e.type !== 'column');
+  const colEls = elements.filter(e => e.type === 'column') as ColumnEl[];
+  const displayCols = colEls.length > 0
+    ? colEls.filter(ce => data.columns.includes(ce.columnKey))
+    : data.columns.map(c => ({ columnKey: c, label: c, align: 'left' as const, format: 'text' }));
 
-/** Renders a header element in preview (non-column) */
-function HeaderRenderer({ el }: { el: LayoutEl }) {
+  const headerHtml = headerEls.map(el => {
+    switch (el.type) {
+      case 'static-text': {
+        const size = el.size === 'xl' ? '20pt' : el.size === 'lg' ? '15pt' : el.size === 'sm' ? '9pt' : '11pt';
+        const align = el.align || 'left';
+        return `<div style="font-size:${size};font-weight:${el.bold ? 'bold' : 'normal'};text-align:${align};margin-bottom:6px;line-height:1.3">${el.text || ''}</div>`;
+      }
+      case 'logo':
+        return el.dataUrl ? `<div style="text-align:${el.align || 'left'};margin-bottom:8px"><img src="${el.dataUrl}" style="height:${el.height || 56}px;max-width:100%" /></div>` : '';
+      case 'divider':
+        return `<hr style="border:none;border-top:1px solid #bbb;margin:8px 0" />`;
+      case 'spacer':
+        return `<div style="height:${el.height || 16}px"></div>`;
+      case 'print-date':
+        return `<div style="font-size:9pt;color:#666;text-align:${el.align || 'left'};margin-bottom:6px">${el.label || 'Dicetak pada:'} ${new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })}</div>`;
+      default: return '';
+    }
+  }).join('');
+
+  const tableHtml = displayCols.length > 0 ? `
+    <table style="width:100%;border-collapse:collapse;margin-top:10px;font-size:10pt">
+      <thead>
+        <tr style="border-bottom:2px solid #333;background:#f5f5f5">
+          ${displayCols.map(c => `<th style="padding:6px 8px;text-align:${c.align || 'left'};font-size:8.5pt;font-weight:700;text-transform:uppercase;letter-spacing:0.4px;white-space:nowrap">${c.label || c.columnKey}</th>`).join('')}
+        </tr>
+      </thead>
+      <tbody>
+        ${data.rows.map((row, i) => `
+          <tr style="${i % 2 === 1 ? 'background:#f9f9f9' : ''}">
+            ${displayCols.map(c => {
+              const v = row[c.columnKey];
+              return `<td style="padding:5px 8px;border-bottom:1px solid #e8e8e8;text-align:${c.align || 'left'}">${v == null ? '' : fmtV(v, c.format)}</td>`;
+            }).join('')}
+          </tr>`).join('')}
+      </tbody>
+    </table>` : '';
+
+  return `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <title>${reportName}</title>
+  <style>
+    @page { size: A4; margin: 20mm 25mm; }
+    * { box-sizing: border-box; }
+    body { font-family: Arial, Helvetica, sans-serif; font-size: 11pt; color: #1a1a1a; margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    img { max-width: 100%; }
+  </style>
+</head>
+<body>${headerHtml}${tableHtml}</body>
+</html>`;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// WYSIWYG element renderer (on the A4 canvas)
+// ─────────────────────────────────────────────────────────────────────────────
+function PageElView({ el }: { el: LayoutEl }) {
   switch (el.type) {
-    case 'static-text':
+    case 'static-text': {
+      const sz = el.size === 'xl' ? 'text-2xl' : el.size === 'lg' ? 'text-lg' : el.size === 'sm' ? 'text-xs' : 'text-sm';
+      const al = el.align === 'center' ? 'text-center' : el.align === 'right' ? 'text-right' : 'text-left';
       return (
-        <div className={`${
-          el.size === 'sm' ? 'text-sm' : el.size === 'lg' ? 'text-xl' : el.size === 'xl' ? 'text-2xl' : 'text-base'
-        } ${el.bold ? 'font-bold' : 'font-medium'} text-foreground`}>
-          {el.text || <span className="italic text-muted-foreground">(teks kosong)</span>}
+        <div className={`${sz} ${el.bold ? 'font-bold' : ''} ${al} text-gray-800 leading-snug`}>
+          {el.text || <span className="text-gray-300 italic font-normal text-sm">Teks kosong</span>}
         </div>
       );
-    case 'logo':
+    }
+    case 'logo': {
+      const al = el.align === 'center' ? 'text-center' : el.align === 'right' ? 'text-right' : 'text-left';
       return (
-        <div className={el.align === 'center' ? 'text-center' : el.align === 'right' ? 'text-right' : 'text-left'}>
+        <div className={al}>
           {el.dataUrl
-            ? <img src={el.dataUrl} alt="logo" style={{ height: el.height ?? 60, display: 'inline-block' }} className="rounded" />
-            : <div className="w-20 h-10 bg-muted rounded border border-dashed border-border inline-flex items-center justify-center text-xs text-muted-foreground">Logo</div>
+            ? <img src={el.dataUrl} style={{ height: el.height ?? 56, display: 'inline-block' }} alt="logo" />
+            : <div className="inline-flex items-center gap-2 border border-dashed border-gray-300 rounded px-4 py-2 text-gray-400 text-xs bg-gray-50">
+                <ImageIcon size={14} /> Upload logo di panel kanan
+              </div>
           }
         </div>
       );
-    case 'divider': return <hr className="border-border" />;
-    case 'spacer':  return <div style={{ height: el.height ?? 16 }} />;
-    case 'print-date':
+    }
+    case 'divider': return <hr className="border-gray-300" />;
+    case 'spacer':  return (
+      <div style={{ height: Math.max(el.height ?? 16, 16) }} className="bg-sky-50/50 border border-dashed border-sky-200 rounded flex items-center justify-center">
+        <span className="text-[9px] text-sky-300">spacer {el.height ?? 16}px</span>
+      </div>
+    );
+    case 'print-date': {
+      const al = el.align === 'center' ? 'text-center' : el.align === 'right' ? 'text-right' : 'text-left';
       return (
-        <p className="text-sm text-muted-foreground">
+        <p className={`text-xs text-gray-500 ${al}`}>
           {el.label || 'Dicetak pada:'} {new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })}
         </p>
       );
+    }
     default: return null;
   }
 }
 
-/** Inline edit form per element type */
-function EditForm({ el, onUpdate, availCols }: { el: LayoutEl; onUpdate: (p: any) => void; availCols: { key: string; label: string }[] }) {
-  if (el.type === 'column') return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-      <div>
-        <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-1">Kolom Data</label>
-        <select value={el.columnKey} onChange={e => onUpdate({ columnKey: e.target.value })}
-          className="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono">
-          <option value="">— pilih kolom —</option>
-          {availCols.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
-        </select>
-      </div>
-      <div>
-        <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-1">Label Header Kolom</label>
-        <input value={el.label ?? ''} onChange={e => onUpdate({ label: e.target.value })}
-          placeholder={el.columnKey || 'sama dengan nama kolom'}
-          className="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/40" />
-      </div>
-      <div>
-        <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-1">Rata Teks</label>
-        <div className="flex gap-1">
-          {(['left', 'center', 'right'] as const).map(a => (
-            <button key={a} onClick={() => onUpdate({ align: a })}
-              className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
-                (el.align ?? 'left') === a ? 'bg-primary text-primary-foreground border-primary' : 'bg-background border-border hover:border-primary/50'
-              }`}>
-              {a === 'left' ? '⬅ Kiri' : a === 'center' ? '↔ Tengah' : '➡ Kanan'}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div>
-        <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-1">Format Nilai</label>
-        <select value={el.format ?? 'text'} onChange={e => onUpdate({ format: e.target.value })}
-          className="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/40">
-          <option value="text">Teks (default)</option>
-          <option value="number">Angka ribuan (1.234)</option>
-          <option value="decimal2">Desimal 2 angka (1.234,56)</option>
-        </select>
-      </div>
-    </div>
-  );
-
-  if (el.type === 'static-text') return (
-    <div className="space-y-3">
-      <div>
-        <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-1">Teks</label>
-        <input value={el.text ?? ''} onChange={e => onUpdate({ text: e.target.value })}
-          className="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/40" />
-      </div>
-      <div className="flex flex-wrap gap-4 items-center">
-        <div>
-          <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-1">Ukuran</label>
-          <select value={el.size ?? 'base'} onChange={e => onUpdate({ size: e.target.value })}
-            className="px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/40">
-            <option value="sm">Kecil</option>
-            <option value="base">Normal</option>
-            <option value="lg">Besar</option>
-            <option value="xl">Sangat Besar</option>
-          </select>
-        </div>
-        <div className="flex items-center gap-2 self-end pb-0.5">
-          <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">Tebal</span>
-          <button onClick={() => onUpdate({ bold: !el.bold })}
-            className={`w-10 h-6 rounded-full transition-colors relative shrink-0 ${el.bold ? 'bg-primary' : 'bg-muted border border-border'}`}>
-            <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow-sm transition-transform ${el.bold ? 'translate-x-4' : ''}`} />
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-
-  if (el.type === 'logo') return (
-    <div className="space-y-3">
-      <div>
-        <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-1.5">Upload Gambar</label>
-        <input type="file" accept="image/*" onChange={e => {
-          const file = e.target.files?.[0]; if (!file) return;
-          const reader = new FileReader();
-          reader.onload = ev => onUpdate({ dataUrl: ev.target?.result as string });
-          reader.readAsDataURL(file);
-        }} className="text-sm text-muted-foreground file:mr-3 file:px-3 file:py-1 file:text-xs file:font-semibold file:bg-primary/10 file:text-primary file:border file:border-primary/20 file:rounded-md file:cursor-pointer" />
-        {el.dataUrl && (
-          <div className="mt-2 flex items-center gap-3">
-            <img src={el.dataUrl} alt="logo preview" style={{ maxHeight: el.height ?? 60, maxWidth: 200 }} className="rounded border border-border" />
-            <button onClick={() => onUpdate({ dataUrl: undefined })} className="text-xs text-destructive hover:underline">Hapus</button>
-          </div>
-        )}
-      </div>
-      <div className="flex gap-4">
-        <div>
-          <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-1">Tinggi (px)</label>
-          <input type="number" min={20} max={300} value={el.height ?? 60}
-            onChange={e => onUpdate({ height: parseInt(e.target.value) || 60 })}
-            className="w-24 px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/40" />
-        </div>
-        <div>
-          <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-1">Posisi</label>
-          <select value={el.align ?? 'left'} onChange={e => onUpdate({ align: e.target.value })}
-            className="px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/40">
-            <option value="left">Kiri</option>
-            <option value="center">Tengah</option>
-            <option value="right">Kanan</option>
-          </select>
-        </div>
-      </div>
-    </div>
-  );
-
-  if (el.type === 'divider') return (
-    <p className="text-sm text-muted-foreground italic">Tidak ada pengaturan untuk garis pemisah.</p>
-  );
-
-  if (el.type === 'spacer') return (
-    <div>
-      <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-1">Tinggi Jarak (px)</label>
-      <input type="number" min={4} max={200} value={el.height ?? 16}
-        onChange={e => onUpdate({ height: parseInt(e.target.value) || 16 })}
-        className="w-28 px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/40" />
-    </div>
-  );
-
-  if (el.type === 'print-date') return (
-    <div>
-      <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-1">Label Prefiks</label>
-      <input value={el.label ?? ''} onChange={e => onUpdate({ label: e.target.value })}
-        placeholder="Dicetak pada:"
-        className="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/40" />
-      <p className="text-xs text-muted-foreground mt-1.5 italic">
-        Tampil sebagai: "{el.label || 'Dicetak pada:'} 20 Juli 2026"
-      </p>
-    </div>
-  );
-
-  return null;
-}
-
-/** One draggable card in the canvas */
-function ElementCard({
-  el, idx, isEditing, isDragOver, canEdit, availCols,
-  onToggleEdit, onUpdate, onDelete, onMoveUp, onMoveDown,
-  onDragStart, onDragOver, onDrop, onDragEnd,
-  isFirst, isLast,
-}: {
-  el: LayoutEl; idx: number; isEditing: boolean; isDragOver: boolean;
-  canEdit: boolean; availCols: { key: string; label: string }[];
-  onToggleEdit: () => void; onUpdate: (p: any) => void; onDelete: () => void;
-  onMoveUp: () => void; onMoveDown: () => void;
-  onDragStart: () => void; onDragOver: (e: React.DragEvent) => void;
-  onDrop: () => void; onDragEnd: () => void;
-  isFirst: boolean; isLast: boolean;
-}) {
-  const meta = TYPE_META[el.type];
+// ─────────────────────────────────────────────────────────────────────────────
+// Sortable header element (vertical zone)
+// ─────────────────────────────────────────────────────────────────────────────
+function SortableHeaderEl({
+  el, selected, canEdit, onSelect, onDelete,
+}: { el: LayoutEl; selected: boolean; canEdit: boolean; onSelect: () => void; onDelete: () => void }) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: el.id });
+  const style = { transform: CSS.Transform.toString(transform), transition };
 
   return (
     <div
-      draggable={canEdit}
-      onDragStart={onDragStart}
-      onDragOver={onDragOver}
-      onDrop={onDrop}
-      onDragEnd={onDragEnd}
-      className={`border rounded-xl transition-all bg-card select-none ${
-        isDragOver ? 'border-primary shadow-lg shadow-primary/10 scale-[1.015]' : 'border-border hover:border-primary/30'
-      } ${isEditing ? 'border-primary/60 shadow-md shadow-primary/5' : ''}`}
+      ref={setNodeRef}
+      style={style}
+      onClick={onSelect}
+      className={`relative group rounded cursor-pointer transition-all ${isDragging ? 'opacity-30' : ''} ${
+        selected
+          ? 'ring-2 ring-primary ring-offset-1 bg-primary/3'
+          : 'hover:ring-1 hover:ring-primary/40 hover:bg-gray-50'
+      }`}
     >
-      {/* Header row */}
-      <div className="flex items-center gap-2.5 px-4 py-3">
-        {canEdit && (
-          <GripVertical size={15} className="text-muted-foreground/50 cursor-grab active:cursor-grabbing shrink-0" />
-        )}
-        <div className={`flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-bold shrink-0 ${meta.bg}`}>
-          {meta.icon} {meta.label}
+      {/* Drag handle — left gutter */}
+      {canEdit && (
+        <div
+          {...attributes} {...listeners}
+          className="absolute -left-7 top-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing opacity-0 group-hover:opacity-100 text-gray-400 hover:text-gray-600 transition-opacity p-1 rounded"
+          onClick={e => e.stopPropagation()}
+        >
+          <GripVertical size={15} />
         </div>
-        <p className="flex-1 text-xs text-muted-foreground truncate">{elSummary(el)}</p>
+      )}
+      {/* Delete button — right gutter */}
+      {canEdit && (
+        <button
+          onClick={e => { e.stopPropagation(); onDelete(); }}
+          className="absolute -right-7 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 text-red-400 hover:text-red-600 transition-opacity p-1 rounded"
+        >
+          <Trash2 size={13} />
+        </button>
+      )}
+      <div className="py-0.5">
+        <PageElView el={el} />
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Sortable column header (horizontal table zone)
+// ─────────────────────────────────────────────────────────────────────────────
+function SortableColHeader({
+  col, selected, canEdit, onSelect, onDelete,
+}: { col: ColumnEl; selected: boolean; canEdit: boolean; onSelect: () => void; onDelete: () => void }) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: col.id });
+  const style = { transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.3 : 1 };
+
+  return (
+    <th
+      ref={setNodeRef}
+      style={style}
+      onClick={onSelect}
+      className={`group relative border-b-2 border-gray-700 px-3 py-2 cursor-pointer transition-all select-none whitespace-nowrap ${
+        col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left'
+      } ${selected ? 'bg-primary/15 border-b-primary' : 'bg-gray-100 hover:bg-primary/5'}`}
+    >
+      <div className={`flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-gray-700 ${
+        col.align === 'right' ? 'justify-end' : col.align === 'center' ? 'justify-center' : 'justify-start'
+      }`}>
         {canEdit && (
-          <div className="flex items-center gap-0.5 shrink-0">
-            <button onClick={onMoveUp} disabled={isFirst} title="Naik"
-              className="p-1.5 text-muted-foreground hover:text-foreground disabled:opacity-30 transition-colors rounded">
-              <ChevronUp size={14} />
-            </button>
-            <button onClick={onMoveDown} disabled={isLast} title="Turun"
-              className="p-1.5 text-muted-foreground hover:text-foreground disabled:opacity-30 transition-colors rounded">
-              <ChevronDown size={14} />
-            </button>
-            <button onClick={onToggleEdit} title={isEditing ? 'Tutup' : 'Edit'}
-              className={`p-1.5 rounded-md transition-colors ${isEditing ? 'bg-primary/15 text-primary' : 'text-muted-foreground hover:bg-muted'}`}>
-              {isEditing ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-            </button>
-            <button onClick={onDelete} title="Hapus"
-              className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors">
-              <Trash2 size={14} />
-            </button>
+          <span
+            {...attributes} {...listeners}
+            className="cursor-grab active:cursor-grabbing text-gray-400 hover:text-gray-600 shrink-0"
+            onClick={e => e.stopPropagation()}
+          >
+            <GripVertical size={11} />
+          </span>
+        )}
+        <span>{col.label || col.columnKey || '—'}</span>
+      </div>
+      {/* Delete on hover */}
+      {canEdit && (
+        <button
+          onClick={e => { e.stopPropagation(); onDelete(); }}
+          className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-red-100 text-red-500 hover:bg-red-500 hover:text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity z-10"
+        >
+          <X size={9} />
+        </button>
+      )}
+    </th>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Properties panel
+// ─────────────────────────────────────────────────────────────────────────────
+function PropertiesPanel({
+  el, availCols, onUpdate, onDelete, onClose,
+}: { el: LayoutEl; availCols: { key: string; label: string }[]; onUpdate: (p: any) => void; onDelete: () => void; onClose: () => void }) {
+  const Label = ({ children }: { children: React.ReactNode }) => (
+    <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-1">{children}</label>
+  );
+  const Input = (props: React.InputHTMLAttributes<HTMLInputElement>) => (
+    <input {...props} className={`w-full px-2.5 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 ${props.className ?? ''}`} />
+  );
+  const Select = (props: React.SelectHTMLAttributes<HTMLSelectElement>) => (
+    <select {...props} className="w-full px-2.5 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/30" />
+  );
+
+  const AlignButtons = ({ value, onChange }: { value?: string; onChange: (v: string) => void }) => (
+    <div className="flex gap-1">
+      {(['left', 'center', 'right'] as const).map(a => (
+        <button key={a} onClick={() => onChange(a)}
+          className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
+            (value ?? 'left') === a ? 'bg-primary text-primary-foreground border-primary' : 'bg-background border-border hover:border-primary/50'
+          }`}>
+          {a === 'left' ? '⬅' : a === 'center' ? '↔' : '➡'} {a === 'left' ? 'Kiri' : a === 'center' ? 'Tengah' : 'Kanan'}
+        </button>
+      ))}
+    </div>
+  );
+
+  return (
+    <div className="flex flex-col h-full">
+      {/* Header */}
+      <div className="px-4 py-3 border-b border-border flex items-center justify-between bg-muted/30 shrink-0">
+        <div className="flex items-center gap-2">
+          <Settings2 size={14} className="text-primary" />
+          <span className="text-xs font-bold text-foreground uppercase tracking-wide">Properti</span>
+        </div>
+        <button onClick={onClose} className="p-1 text-muted-foreground hover:text-foreground rounded transition-colors">
+          <X size={14} />
+        </button>
+      </div>
+
+      {/* Fields */}
+      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        {el.type === 'column' && (
+          <>
+            <div>
+              <Label>Kolom Data</Label>
+              <Select value={el.columnKey} onChange={e => onUpdate({ columnKey: e.target.value })}>
+                <option value="">— pilih kolom —</option>
+                {availCols.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
+              </Select>
+            </div>
+            <div>
+              <Label>Label Header</Label>
+              <Input value={el.label ?? ''} onChange={e => onUpdate({ label: e.target.value })} placeholder={el.columnKey || 'nama kolom'} />
+            </div>
+            <div>
+              <Label>Rata Teks</Label>
+              <AlignButtons value={el.align} onChange={v => onUpdate({ align: v })} />
+            </div>
+            <div>
+              <Label>Format Nilai</Label>
+              <Select value={el.format ?? 'text'} onChange={e => onUpdate({ format: e.target.value })}>
+                <option value="text">Teks (default)</option>
+                <option value="number">Angka ribuan (1.234)</option>
+                <option value="decimal2">Desimal 2 angka (1.234,56)</option>
+              </Select>
+            </div>
+          </>
+        )}
+
+        {el.type === 'static-text' && (
+          <>
+            <div>
+              <Label>Teks</Label>
+              <Input value={el.text ?? ''} onChange={e => onUpdate({ text: e.target.value })} />
+            </div>
+            <div>
+              <Label>Ukuran</Label>
+              <Select value={el.size ?? 'base'} onChange={e => onUpdate({ size: e.target.value })}>
+                <option value="sm">Kecil (9pt)</option>
+                <option value="base">Normal (11pt)</option>
+                <option value="lg">Besar (15pt)</option>
+                <option value="xl">Sangat Besar (20pt)</option>
+              </Select>
+            </div>
+            <div>
+              <Label>Rata Teks</Label>
+              <AlignButtons value={el.align} onChange={v => onUpdate({ align: v })} />
+            </div>
+            <div className="flex items-center justify-between">
+              <Label>Tebal (Bold)</Label>
+              <button onClick={() => onUpdate({ bold: !el.bold })}
+                className={`w-10 h-6 rounded-full transition-colors relative shrink-0 ${el.bold ? 'bg-primary' : 'bg-muted border border-border'}`}>
+                <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow-sm transition-transform ${el.bold ? 'translate-x-4' : ''}`} />
+              </button>
+            </div>
+          </>
+        )}
+
+        {el.type === 'logo' && (
+          <>
+            <div>
+              <Label>Gambar Logo</Label>
+              <label className="flex flex-col items-center gap-2 border-2 border-dashed border-border rounded-xl p-4 cursor-pointer hover:border-primary/40 hover:bg-primary/5 transition-colors">
+                {el.dataUrl
+                  ? <img src={el.dataUrl} alt="logo" style={{ maxHeight: el.height ?? 56, maxWidth: '100%' }} className="rounded" />
+                  : <><ImageIcon size={24} className="text-muted-foreground/40" /><span className="text-xs text-muted-foreground">Klik untuk upload</span></>
+                }
+                <input type="file" accept="image/*" className="hidden" onChange={e => {
+                  const file = e.target.files?.[0]; if (!file) return;
+                  new Promise<string>(res => { const r = new FileReader(); r.onload = ev => res(ev.target?.result as string); r.readAsDataURL(file); })
+                    .then(dataUrl => onUpdate({ dataUrl }));
+                }} />
+              </label>
+              {el.dataUrl && <button onClick={() => onUpdate({ dataUrl: undefined })} className="text-xs text-destructive hover:underline mt-1">Hapus gambar</button>}
+            </div>
+            <div>
+              <Label>Tinggi (px)</Label>
+              <Input type="number" min={20} max={300} value={el.height ?? 56} onChange={e => onUpdate({ height: parseInt(e.target.value) || 56 })} />
+            </div>
+            <div>
+              <Label>Posisi</Label>
+              <AlignButtons value={el.align} onChange={v => onUpdate({ align: v })} />
+            </div>
+          </>
+        )}
+
+        {el.type === 'divider' && (
+          <p className="text-sm text-muted-foreground italic text-center py-4">Tidak ada pengaturan untuk garis pemisah.</p>
+        )}
+
+        {el.type === 'spacer' && (
+          <div>
+            <Label>Tinggi Jarak (px)</Label>
+            <Input type="number" min={4} max={200} value={el.height ?? 16} onChange={e => onUpdate({ height: parseInt(e.target.value) || 16 })} />
           </div>
+        )}
+
+        {el.type === 'print-date' && (
+          <>
+            <div>
+              <Label>Label Prefiks</Label>
+              <Input value={el.label ?? ''} onChange={e => onUpdate({ label: e.target.value })} placeholder="Dicetak pada:" />
+              <p className="text-[10px] text-muted-foreground mt-1">Contoh: "{el.label || 'Dicetak pada:'} 20 Juli 2026"</p>
+            </div>
+            <div>
+              <Label>Posisi</Label>
+              <AlignButtons value={el.align} onChange={v => onUpdate({ align: v })} />
+            </div>
+          </>
         )}
       </div>
 
-      {/* Edit form */}
-      {isEditing && canEdit && (
-        <div className="border-t border-border px-5 py-4 bg-muted/20 rounded-b-xl">
-          <EditForm el={el} onUpdate={onUpdate} availCols={availCols} />
-        </div>
-      )}
+      {/* Delete */}
+      <div className="p-4 border-t border-border shrink-0">
+        <button onClick={() => { onDelete(); onClose(); }}
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-destructive border border-destructive/30 rounded-lg hover:bg-destructive/10 transition-colors">
+          <Trash2 size={13} /> Hapus Elemen
+        </button>
+      </div>
     </div>
   );
 }
@@ -361,72 +469,90 @@ export default function ReportLayoutEditor() {
     query: { enabled: !!reportId, queryKey: ['getReport', reportId] }
   });
 
-  const [elements, setElements] = useState<LayoutEl[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'editor' | 'preview'>('editor');
-  const [previewData, setPreviewData] = useState<{ columns: string[]; rows: any[]; error?: string } | null>(null);
-  const [isPreviewing, setIsPreviewing] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
+  // ── State ──
+  const [elements, setElements]     = useState<LayoutEl[]>([]);
+  const [loaded, setLoaded]         = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [isSaving, setIsSaving]     = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
+  const [propsPanelOpen, setPropsPanelOpen] = useState(true);
 
-  const dragIdxRef = useRef<number | null>(null);
-  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  // Active drag id for DragOverlay
+  const [activeHeaderId, setActiveHeaderId] = useState<string | null>(null);
+  const [activeColId, setActiveColId]       = useState<string | null>(null);
 
-  const availCols = useMemo(() => getAvailableCols(report), [report]);
   const canEdit = !!(user && canCreate(user.role));
+  const availCols = useMemo(() => getAvailableCols(report), [report]);
 
-  // Load existing layout config
+  // Derived lists
+  const headerEls = useMemo(() => elements.filter(e => e.type !== 'column'), [elements]);
+  const columnEls = useMemo(() => elements.filter(e => e.type === 'column') as ColumnEl[], [elements]);
+  const selectedEl = useMemo(() => elements.find(e => e.id === selectedId) ?? null, [elements, selectedId]);
+
+  // ── DnD sensors ──
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+
+  // ── Load layout ──
   useEffect(() => {
     if (!reportId || loaded) return;
     fetch(`${BASE}/api/reports/${reportId}/layout`, { credentials: 'include' })
       .then(r => r.json())
-      .then(data => {
-        if (Array.isArray(data.layoutConfig?.elements)) setElements(data.layoutConfig.elements);
-        setLoaded(true);
-      })
+      .then(data => { if (Array.isArray(data.layoutConfig?.elements)) setElements(data.layoutConfig.elements); setLoaded(true); })
       .catch(() => setLoaded(true));
   }, [reportId, loaded]);
 
-  const addElement = (type: ElementType, columnKey?: string) => {
-    const el = columnKey
-      ? { id: genId(), type: 'column' as const, columnKey, label: '', align: 'left' as const, format: 'text' as const }
-      : makeDefault(type, availCols);
+  // ── Helpers ──
+  const addHeaderEl = useCallback((type: Exclude<ElementType, 'column'>) => {
+    const el = makeDefault(type);
+    setElements(prev => {
+      const h = prev.filter(e => e.type !== 'column');
+      const c = prev.filter(e => e.type === 'column');
+      return [...h, el, ...c];
+    });
+    setSelectedId(el.id);
+    setPropsPanelOpen(true);
+  }, []);
+
+  const addColumnEl = useCallback((columnKey: string) => {
+    const el: ColumnEl = { id: genId(), type: 'column', columnKey, label: '', align: 'left', format: 'text' };
     setElements(prev => [...prev, el]);
-    setEditingId(el.id);
-  };
+    setSelectedId(el.id);
+    setPropsPanelOpen(true);
+  }, []);
 
-  const removeElement = (id: string) => {
+  const removeEl = useCallback((id: string) => {
     setElements(prev => prev.filter(e => e.id !== id));
-    if (editingId === id) setEditingId(null);
-  };
+    setSelectedId(sel => sel === id ? null : sel);
+  }, []);
 
-  const updateElement = (id: string, patch: Partial<LayoutEl>) => {
+  const updateEl = useCallback((id: string, patch: any) => {
     setElements(prev => prev.map(e => e.id === id ? { ...e, ...patch } as LayoutEl : e));
+  }, []);
+
+  // ── DnD handlers ──
+  const onHeaderDragStart = (e: DragStartEvent) => setActiveHeaderId(String(e.active.id));
+  const onHeaderDragEnd   = (e: DragEndEvent) => {
+    setActiveHeaderId(null);
+    const { active, over } = e;
+    if (!over || active.id === over.id) return;
+    const from = headerEls.findIndex(x => x.id === active.id);
+    const to   = headerEls.findIndex(x => x.id === over.id);
+    const newH = arrayMove(headerEls, from, to);
+    setElements([...newH, ...columnEls]);
   };
 
-  const moveElement = (idx: number, dir: -1 | 1) => {
-    const ni = idx + dir;
-    if (ni < 0 || ni >= elements.length) return;
-    const arr = [...elements];
-    [arr[idx], arr[ni]] = [arr[ni], arr[idx]];
-    setElements(arr);
+  const onColDragStart = (e: DragStartEvent) => setActiveColId(String(e.active.id));
+  const onColDragEnd   = (e: DragEndEvent) => {
+    setActiveColId(null);
+    const { active, over } = e;
+    if (!over || active.id === over.id) return;
+    const from = columnEls.findIndex(x => x.id === active.id);
+    const to   = columnEls.findIndex(x => x.id === over.id);
+    const newC = arrayMove(columnEls, from, to);
+    setElements([...headerEls, ...newC]);
   };
 
-  // Drag handlers
-  const handleDragStart = (idx: number) => { dragIdxRef.current = idx; };
-  const handleDragOver = (e: React.DragEvent, idx: number) => { e.preventDefault(); setDragOverIdx(idx); };
-  const handleDrop = (idx: number) => {
-    const from = dragIdxRef.current;
-    if (from === null || from === idx) { setDragOverIdx(null); return; }
-    const arr = [...elements];
-    const [item] = arr.splice(from, 1);
-    arr.splice(idx, 0, item);
-    setElements(arr);
-    dragIdxRef.current = null;
-    setDragOverIdx(null);
-  };
-  const handleDragEnd = () => { dragIdxRef.current = null; setDragOverIdx(null); };
-
+  // ── Save ──
   const handleSave = async () => {
     setIsSaving(true);
     try {
@@ -436,90 +562,76 @@ export default function ReportLayoutEditor() {
         credentials: 'include',
         body: JSON.stringify({ layoutConfig: { elements } }),
       });
-      if (!r.ok) throw new Error('Save failed');
+      if (!r.ok) throw new Error();
       toast.success('Layout berhasil disimpan');
-    } catch {
-      toast.error('Gagal menyimpan layout');
-    } finally {
-      setIsSaving(false);
-    }
+    } catch { toast.error('Gagal menyimpan layout'); }
+    finally { setIsSaving(false); }
   };
 
-  const handlePreview = async () => {
-    setIsPreviewing(true);
-    setActiveTab('preview');
-    setPreviewData(null);
+  // ── Print ──
+  const handlePrint = async () => {
+    setIsPrinting(true);
     try {
       const r = await fetch(`${BASE}/api/reports/${reportId}/run`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ limit: 10 }),
+        body: JSON.stringify({}),
       });
       const data = await r.json();
-      setPreviewData(data);
-    } catch {
-      toast.error('Gagal memuat preview');
-    } finally {
-      setIsPreviewing(false);
-    }
+      if (data.error) { toast.error('Query error: ' + data.error); return; }
+      const html = buildPrintHTML(elements, data, report?.name ?? 'Laporan');
+      const win = window.open('', '_blank');
+      if (!win) { toast.error('Popup diblokir browser — izinkan popup untuk halaman ini'); return; }
+      win.document.open();
+      win.document.write(html);
+      win.document.close();
+      win.addEventListener('load', () => setTimeout(() => win.print(), 250));
+    } catch { toast.error('Gagal membuka print'); }
+    finally { setIsPrinting(false); }
   };
 
+  // ── Loading states ──
   if (isReportLoading || !loaded) {
     return (
       <div className="flex items-center justify-center h-screen bg-background">
-        <RefreshCcw className="animate-spin text-primary w-8 h-8" />
+        <RefreshCcw className="animate-spin text-primary w-7 h-7" />
       </div>
     );
   }
+  if (!report) return (
+    <div className="flex items-center justify-center h-screen text-muted-foreground">Report tidak ditemukan.</div>
+  );
 
-  if (!report) {
-    return (
-      <div className="flex items-center justify-center h-screen bg-background">
-        <p className="text-muted-foreground">Report tidak ditemukan.</p>
-      </div>
-    );
-  }
-
-  // Derived for preview rendering
-  const columnEls = elements.filter(e => e.type === 'column') as ColumnEl[];
-  const headerEls = elements.filter(e => e.type !== 'column');
-
-  // Build display columns: if layout has column elements, use them — filtered to keys that
-  // actually exist in results. If the filter yields zero matches, fall back to all result
-  // columns so the table is never blank due to stale config.
-  const previewCols = previewData
-    ? (() => {
-        if (columnEls.length === 0) {
-          return previewData.columns.map(c => ({ type: 'column' as const, id: '', columnKey: c, label: c, align: 'left' as const, format: 'text' as const }));
-        }
-        const matched = columnEls.filter(ce => previewData.columns.includes(ce.columnKey));
-        if (matched.length > 0) return matched;
-        // No layout keys matched — show all result columns with a stale-config indicator
-        return previewData.columns.map(c => ({ type: 'column' as const, id: '', columnKey: c, label: c, align: 'left' as const, format: 'text' as const }));
-      })()
-    : [];
+  const activeHeaderEl = activeHeaderId ? headerEls.find(e => e.id === activeHeaderId) : null;
+  const activeColEl    = activeColId    ? columnEls.find(e => e.id === activeColId)    : null;
 
   return (
     <div className="flex flex-col h-screen bg-background font-sans overflow-hidden">
+
       {/* ── Header bar ── */}
       <header className="h-14 border-b border-border bg-card px-5 flex items-center gap-4 shrink-0 shadow-sm z-20">
         <Link href="/reports" className="text-muted-foreground hover:text-foreground transition-colors shrink-0">
           <ArrowLeft size={18} />
         </Link>
         <div className="flex-1 min-w-0">
-          <span className="text-xs text-muted-foreground font-medium">Layout /</span>
-          <span className="ml-1.5 font-bold text-foreground truncate">{report.name}</span>
+          <span className="text-[11px] text-muted-foreground font-medium tracking-wide">LAYOUT /</span>
+          <span className="ml-2 font-bold text-foreground">{report.name}</span>
         </div>
+        <span className="text-[10px] text-muted-foreground border border-dashed border-border rounded px-2 py-0.5 hidden sm:block">
+          {elements.length} elemen · {columnEls.length} kolom · {headerEls.length} header
+        </span>
         <div className="flex items-center gap-2 shrink-0">
-          <button onClick={handlePreview} disabled={isPreviewing}
-            className="flex items-center gap-1.5 px-4 py-2 text-sm font-semibold border border-border rounded-lg hover:bg-muted transition-colors disabled:opacity-60">
-            {isPreviewing ? <RefreshCcw size={14} className="animate-spin" /> : <Eye size={14} />} Preview
+          <button onClick={handlePrint} disabled={isPrinting}
+            className="flex items-center gap-1.5 px-3 py-2 text-sm font-semibold border border-border rounded-lg hover:bg-muted transition-colors disabled:opacity-60">
+            {isPrinting ? <RefreshCcw size={14} className="animate-spin" /> : <Printer size={14} />}
+            <span className="hidden sm:inline">Cetak PDF</span>
           </button>
           {canEdit && (
             <button onClick={handleSave} disabled={isSaving}
               className="flex items-center gap-1.5 px-4 py-2 text-sm font-bold bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 transition-all shadow-sm disabled:opacity-60">
-              {isSaving ? <RefreshCcw size={14} className="animate-spin" /> : <Save size={14} />} Simpan
+              {isSaving ? <RefreshCcw size={14} className="animate-spin" /> : <Save size={14} />}
+              Simpan
             </button>
           )}
         </div>
@@ -527,212 +639,188 @@ export default function ReportLayoutEditor() {
 
       {/* ── Body ── */}
       <div className="flex-1 flex overflow-hidden">
-        {/* ── Left Toolbar ── */}
-        <aside className="w-60 bg-card border-r border-border flex flex-col shrink-0 overflow-y-auto">
-          {/* Element type buttons */}
-          <div className="p-4 border-b border-border">
-            <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-3">Tambah Elemen</p>
-            <div className="space-y-1">
-              {TOOLBAR_TYPES.map(({ type, label, desc, icon }) => (
-                <button key={type} onClick={() => addElement(type)} disabled={!canEdit}
-                  className="flex items-start gap-2.5 w-full text-left px-3 py-2 rounded-lg hover:bg-primary/5 hover:border-primary/20 border border-transparent transition-all group disabled:opacity-50 disabled:cursor-not-allowed">
-                  <span className="text-primary/60 group-hover:text-primary transition-colors mt-0.5 shrink-0">{icon}</span>
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-foreground group-hover:text-primary leading-tight">{label}</p>
-                    <p className="text-[10px] text-muted-foreground leading-tight mt-0.5">{desc}</p>
-                  </div>
+
+        {/* ── Left palette ── */}
+        <aside className="w-[200px] bg-card border-r border-border flex flex-col shrink-0 overflow-y-auto">
+          {/* Non-column elements */}
+          <div className="p-3 border-b border-border">
+            <p className="text-[9px] font-bold text-muted-foreground uppercase tracking-widest mb-2">Header</p>
+            <div className="space-y-0.5">
+              {([
+                { type: 'static-text' as const, label: 'Teks',       icon: <Type size={13}/> },
+                { type: 'logo'        as const, label: 'Logo',       icon: <ImageIcon size={13}/> },
+                { type: 'divider'     as const, label: 'Garis',      icon: <Minus size={13}/> },
+                { type: 'spacer'      as const, label: 'Spacer',     icon: <ArrowUpDown size={13}/> },
+                { type: 'print-date'  as const, label: 'Tgl. Cetak', icon: <Calendar size={13}/> },
+              ]).map(({ type, label, icon }) => (
+                <button key={type} onClick={() => addHeaderEl(type)} disabled={!canEdit}
+                  className="flex items-center gap-2 w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium hover:bg-primary/5 hover:text-primary border border-transparent hover:border-primary/20 transition-all disabled:opacity-40 text-foreground group">
+                  <span className="text-muted-foreground group-hover:text-primary transition-colors shrink-0">{icon}</span>
+                  {label}
+                  <Plus size={10} className="ml-auto opacity-0 group-hover:opacity-70 shrink-0" />
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Available columns section */}
-          <div className="p-4 flex-1">
-            <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-2">
-              Kolom Tersedia <span className="text-primary">({availCols.length})</span>
+          {/* Column list */}
+          <div className="p-3 flex-1">
+            <p className="text-[9px] font-bold text-muted-foreground uppercase tracking-widest mb-2">
+              Kolom Data <span className="text-primary">({availCols.length})</span>
             </p>
-            {availCols.length === 0 ? (
-              <p className="text-xs text-muted-foreground italic leading-relaxed">
-                Belum ada kolom spesifik. Kembali ke builder dan tambahkan field (bukan *).
-              </p>
-            ) : (
-              <div className="space-y-1">
-                {availCols.map(col => (
-                  <button key={col.key} onClick={() => addElement('column', col.key)} disabled={!canEdit}
-                    className="flex items-center gap-2 w-full text-left px-3 py-1.5 rounded-lg hover:bg-primary/5 border border-border hover:border-primary/30 transition-all group disabled:opacity-50 disabled:cursor-not-allowed">
-                    <Columns size={11} className="text-primary/50 group-hover:text-primary shrink-0 transition-colors" />
-                    <span className="text-xs font-mono text-foreground truncate flex-1">{col.label}</span>
-                    <Plus size={11} className="text-muted-foreground group-hover:text-primary shrink-0 opacity-0 group-hover:opacity-100 transition-all" />
-                  </button>
-                ))}
-              </div>
-            )}
+            {availCols.length === 0
+              ? <p className="text-[10px] text-muted-foreground italic leading-relaxed">Belum ada kolom. Tambahkan field spesifik di Query Builder.</p>
+              : (
+                <div className="space-y-0.5">
+                  {availCols.map(col => (
+                    <button key={col.key} onClick={() => addColumnEl(col.key)} disabled={!canEdit}
+                      className="flex items-center gap-2 w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-primary/5 border border-border hover:border-primary/30 transition-all group disabled:opacity-40">
+                      <Columns size={10} className="text-primary/50 group-hover:text-primary shrink-0 transition-colors" />
+                      <span className="text-[11px] font-mono text-foreground truncate flex-1">{col.label}</span>
+                      <Plus size={9} className="text-muted-foreground group-hover:text-primary shrink-0 opacity-0 group-hover:opacity-100 transition-all" />
+                    </button>
+                  ))}
+                </div>
+              )
+            }
           </div>
         </aside>
 
-        {/* ── Right: Canvas / Preview ── */}
-        <main className="flex-1 flex flex-col overflow-hidden">
-          {/* Tab bar */}
-          <div className="border-b border-border bg-muted/30 px-5 flex items-center shrink-0">
-            {(['editor', 'preview'] as const).map(tab => (
-              <button key={tab} onClick={() => setActiveTab(tab)}
-                className={`px-5 py-3 text-sm font-semibold border-b-2 transition-colors mr-1 ${
-                  activeTab === tab
-                    ? 'border-primary text-primary'
-                    : 'border-transparent text-muted-foreground hover:text-foreground'
-                }`}>
-                {tab === 'editor' ? '✏️ Editor' : '👁 Preview'}
-              </button>
-            ))}
-            {elements.length > 0 && activeTab === 'editor' && (
-              <span className="ml-auto text-xs text-muted-foreground">
-                {elements.length} elemen · {columnEls.length} kolom · {headerEls.length} dekorator
-              </span>
-            )}
-          </div>
+        {/* ── Center: A4 canvas ── */}
+        <main className="flex-1 overflow-auto bg-[#e8e8e8] flex flex-col items-center py-8 px-10">
+          {/* Paper */}
+          <div className="w-full max-w-[794px] bg-white shadow-2xl rounded-sm ring-1 ring-black/10"
+               style={{ minHeight: 1123, padding: '72px 80px' }}>
 
-          {/* ── Editor tab ── */}
-          {activeTab === 'editor' && (
-            <div className="flex-1 overflow-auto p-6">
-              {elements.length === 0 ? (
-                <div className="flex flex-col items-center justify-center h-full text-center text-muted-foreground py-20">
-                  <LayoutDashboard size={56} className="mb-5 opacity-10" />
-                  <h3 className="text-lg font-bold text-foreground mb-1">Canvas Kosong</h3>
-                  <p className="text-sm max-w-xs leading-relaxed">
-                    Tambahkan elemen dari toolbar kiri. Seret kartu untuk mengubah urutan.<br/>
-                    <span className="text-xs mt-1 block opacity-70">Jika tidak dikonfigurasi, laporan tetap berjalan dengan tampilan default.</span>
-                  </p>
-                </div>
-              ) : (
-                <div className="max-w-2xl mx-auto space-y-2">
-                  {elements.map((el, idx) => (
-                    <ElementCard
-                      key={el.id}
-                      el={el} idx={idx}
-                      isEditing={editingId === el.id}
-                      isDragOver={dragOverIdx === idx}
+            {/* === HEADER ZONE === */}
+            <DndContext
+              sensors={sensors}
+              collisionDetection={closestCenter}
+              onDragStart={onHeaderDragStart}
+              onDragEnd={onHeaderDragEnd}
+            >
+              <SortableContext items={headerEls.map(e => e.id)} strategy={verticalListSortingStrategy}>
+                <div className="space-y-2 relative pl-7 pr-7">
+                  {headerEls.length === 0 && (
+                    <div className="border-2 border-dashed border-gray-200 rounded-lg py-6 text-center text-gray-300 text-xs select-none">
+                      ↑ Tambahkan elemen header (logo, judul, tanggal) dari panel kiri
+                    </div>
+                  )}
+                  {headerEls.map(el => (
+                    <SortableHeaderEl
+                      key={el.id} el={el}
+                      selected={selectedId === el.id}
                       canEdit={canEdit}
-                      availCols={availCols}
-                      onToggleEdit={() => setEditingId(editingId === el.id ? null : el.id)}
-                      onUpdate={patch => updateElement(el.id, patch)}
-                      onDelete={() => removeElement(el.id)}
-                      onMoveUp={() => moveElement(idx, -1)}
-                      onMoveDown={() => moveElement(idx, 1)}
-                      onDragStart={() => handleDragStart(idx)}
-                      onDragOver={e => handleDragOver(e, idx)}
-                      onDrop={() => handleDrop(idx)}
-                      onDragEnd={handleDragEnd}
-                      isFirst={idx === 0}
-                      isLast={idx === elements.length - 1}
+                      onSelect={() => { setSelectedId(el.id); setPropsPanelOpen(true); }}
+                      onDelete={() => removeEl(el.id)}
                     />
                   ))}
                 </div>
-              )}
-            </div>
-          )}
+              </SortableContext>
+              <DragOverlay>
+                {activeHeaderEl && (
+                  <div className="bg-white ring-2 ring-primary rounded px-2 py-1 shadow-xl opacity-90">
+                    <PageElView el={activeHeaderEl} />
+                  </div>
+                )}
+              </DragOverlay>
+            </DndContext>
 
-          {/* ── Preview tab ── */}
-          {activeTab === 'preview' && (
-            <div className="flex-1 overflow-auto p-6">
-              {isPreviewing ? (
-                <div className="flex flex-col items-center justify-center h-full gap-3 text-muted-foreground">
-                  <RefreshCcw size={36} className="animate-spin text-primary opacity-50" />
-                  <p className="text-sm font-medium">Memuat data preview...</p>
-                </div>
-              ) : !previewData ? (
-                <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
-                  <Eye size={48} className="mb-4 opacity-10" />
-                  <p className="text-base font-medium">Klik Preview untuk memuat data sampel.</p>
-                  <p className="text-sm mt-1 opacity-60">Akan mengambil 10 baris pertama dari query.</p>
-                </div>
-              ) : previewData.error ? (
-                <div className="bg-destructive/10 border border-destructive/20 rounded-xl p-5 text-destructive text-sm max-w-2xl mx-auto">
-                  <strong>Error menjalankan query:</strong> {previewData.error}
+            {/* Spacer between header and table */}
+            {headerEls.length > 0 && columnEls.length > 0 && <div className="mt-5" />}
+
+            {/* === TABLE ZONE === */}
+            <DndContext
+              sensors={sensors}
+              collisionDetection={closestCenter}
+              onDragStart={onColDragStart}
+              onDragEnd={onColDragEnd}
+            >
+              {columnEls.length === 0 ? (
+                <div className="border-2 border-dashed border-gray-200 rounded-lg py-6 text-center text-gray-300 text-xs select-none mt-4">
+                  ↑ Tambahkan kolom data dari panel kiri untuk membuat tabel
                 </div>
               ) : (
-                <div className="max-w-5xl mx-auto space-y-4">
-                  {/* Header elements */}
-                  {headerEls.map(el => <HeaderRenderer key={el.id} el={el} />)}
-
-                  {/* Data table */}
-                  {previewCols.length === 0 && columnEls.length === 0 ? (
-                    // No column config: show default all-columns table
-                    <div className="bg-card border border-border rounded-xl overflow-hidden shadow-sm">
-                      <div className="px-4 py-2 bg-muted/50 text-xs text-muted-foreground border-b border-border">
-                        Tampilan default — semua kolom (belum ada kolom dikonfigurasi di layout)
-                      </div>
-                      <div className="overflow-auto">
-                        <table className="w-full text-left text-xs whitespace-nowrap">
-                          <thead className="bg-muted border-b border-border">
-                            <tr>
-                              {previewData.columns.map(col => (
-                                <th key={col} className="px-4 py-3 font-semibold text-muted-foreground">{col}</th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-border">
-                            {previewData.rows.map((row: any, ri: number) => (
-                              <tr key={ri} className={ri % 2 === 0 ? 'bg-background' : 'bg-muted/20'}>
-                                {previewData.columns.map(col => (
-                                  <td key={col} className="px-4 py-2 font-mono text-foreground">
-                                    {row[col] == null ? <span className="italic text-muted-foreground">null</span> : String(row[col])}
-                                  </td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  ) : previewCols.length > 0 ? (
-                    <div className="bg-card border border-border rounded-xl overflow-hidden shadow-sm">
-                      <div className="overflow-auto">
-                        <table className="w-full text-left text-xs whitespace-nowrap">
-                          <thead className="bg-muted border-b border-border">
-                            <tr>
-                              {previewCols.map(col => (
-                                <th key={col.columnKey}
-                                  className={`px-4 py-3 font-semibold text-muted-foreground uppercase tracking-wide text-[11px] ${
-                                    col.align === 'center' ? 'text-center' : col.align === 'right' ? 'text-right' : 'text-left'
-                                  }`}>
-                                  {col.label || col.columnKey}
-                                </th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-border">
-                            {previewData.rows.map((row: any, ri: number) => (
-                              <tr key={ri} className={ri % 2 === 0 ? 'bg-background' : 'bg-muted/20'}>
-                                {previewCols.map(col => (
-                                  <td key={col.columnKey}
-                                    className={`px-4 py-2.5 font-mono ${
-                                      col.align === 'center' ? 'text-center' : col.align === 'right' ? 'text-right' : 'text-left'
-                                    }`}>
-                                    {row[col.columnKey] == null
-                                      ? <span className="italic text-muted-foreground">null</span>
-                                      : fmtValue(row[col.columnKey], col.format)}
-                                  </td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                      <div className="px-4 py-2 bg-muted/20 border-t border-border text-xs text-muted-foreground">
-                        Preview: {previewData.rows.length} baris pertama ·{' '}
-                        {columnEls.length} kolom dikonfigurasi
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="text-sm text-muted-foreground italic">
-                      Kolom yang dipilih tidak ditemukan dalam hasil query. Periksa konfigurasi kolom.
-                    </p>
-                  )}
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-sm">
+                    <SortableContext items={columnEls.map(e => e.id)} strategy={horizontalListSortingStrategy}>
+                      <thead>
+                        <tr>
+                          {columnEls.map(col => (
+                            <SortableColHeader
+                              key={col.id} col={col}
+                              selected={selectedId === col.id}
+                              canEdit={canEdit}
+                              onSelect={() => { setSelectedId(col.id); setPropsPanelOpen(true); }}
+                              onDelete={() => removeEl(col.id)}
+                            />
+                          ))}
+                        </tr>
+                      </thead>
+                    </SortableContext>
+                    <tbody>
+                      {[0, 1, 2, 3].map(ri => (
+                        <tr key={ri} className={ri % 2 === 1 ? 'bg-gray-50' : 'bg-white'}>
+                          {columnEls.map(col => (
+                            <td key={col.id}
+                              className={`px-3 py-2 text-gray-400 text-xs border-b border-gray-100 ${
+                                col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left'
+                              }`}>
+                              {SAMPLE_VALUES[col.format ?? 'text']}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
-            </div>
-          )}
+              <DragOverlay>
+                {activeColEl && (
+                  <div className="bg-gray-100 border border-primary rounded px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-gray-700 shadow-xl">
+                    {activeColEl.label || activeColEl.columnKey}
+                  </div>
+                )}
+              </DragOverlay>
+            </DndContext>
+
+            {elements.length === 0 && (
+              <div className="flex flex-col items-center justify-center py-32 text-gray-300 text-center select-none">
+                <div className="text-5xl mb-4">📄</div>
+                <p className="text-sm font-medium text-gray-400">Halaman Kosong</p>
+                <p className="text-xs mt-1">Tambahkan elemen dari panel kiri untuk mulai mendesain layout</p>
+              </div>
+            )}
+          </div>
+
+          {/* Bottom hint */}
+          <p className="text-[10px] text-gray-400 mt-4 text-center">
+            Seret <GripVertical size={10} className="inline" /> untuk mengubah urutan · Klik elemen untuk edit properti · Tekan Cetak PDF untuk export
+          </p>
         </main>
+
+        {/* ── Right: Properties panel ── */}
+        {propsPanelOpen && selectedEl ? (
+          <aside className="w-[260px] bg-card border-l border-border flex flex-col shrink-0 overflow-hidden">
+            <PropertiesPanel
+              el={selectedEl}
+              availCols={availCols}
+              onUpdate={patch => updateEl(selectedEl.id, patch)}
+              onDelete={() => removeEl(selectedEl.id)}
+              onClose={() => { setSelectedId(null); setPropsPanelOpen(false); }}
+            />
+          </aside>
+        ) : (
+          <div className="w-10 bg-card border-l border-border flex flex-col items-center py-4 shrink-0">
+            <button
+              onClick={() => setPropsPanelOpen(true)}
+              className="p-2 rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground"
+              title="Buka panel properti"
+            >
+              <ChevronLeft size={14} />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
