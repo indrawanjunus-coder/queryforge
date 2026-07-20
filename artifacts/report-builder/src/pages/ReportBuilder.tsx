@@ -14,7 +14,8 @@ import {
 import { 
   ArrowRight, ArrowLeft, Save, Plus, Trash2, Database,
   Table as TableIcon, Columns, Filter, Sigma, Hash, Link as LinkIcon,
-  SlidersHorizontal, Calendar, CalendarRange, AlignLeft, ToggleLeft
+  SlidersHorizontal, Calendar, CalendarRange, AlignLeft, ToggleLeft,
+  Wand2, Code2, ChevronDown, ChevronUp, AlertCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -114,7 +115,7 @@ export default function ReportBuilder() {
         { num: 1, label: 'Tables', icon: Database },
         { num: 2, label: 'Fields', icon: Columns },
         { num: 3, label: 'Joins', icon: LinkIcon },
-        { num: 4, label: 'Formulas', icon: Sigma },
+        { num: 4, label: 'Custom Fields', icon: Sigma },
         { num: 5, label: 'Filters', icon: Filter },
         { num: 6, label: 'Runtime Filters', icon: SlidersHorizontal },
         { num: 7, label: 'Review', icon: Save }
@@ -156,7 +157,7 @@ export default function ReportBuilder() {
           {step === 1 && <StepTables selectedTables={selectedTables} setSelectedTables={setSelectedTables} allTables={allTables} />}
           {step === 2 && <StepFields selectedTables={selectedTables} fields={fields} setFields={setFields} />}
           {step === 3 && <StepJoins selectedTables={selectedTables} joins={joins} setJoins={setJoins} />}
-          {step === 4 && <StepFormulas formulas={formulas} setFormulas={setFormulas} />}
+          {step === 4 && <StepCustomFields formulas={formulas} setFormulas={setFormulas} fields={fields} selectedTables={selectedTables} />}
           {step === 5 && <StepFilters selectedTables={selectedTables} filters={filters} setFilters={setFilters} />}
           {step === 6 && <StepRuntimeFilters selectedTables={selectedTables} runtimeFilters={runtimeFilters} setRuntimeFilters={setRuntimeFilters} />}
           {step === 7 && (
@@ -447,49 +448,587 @@ function StepJoins({ selectedTables, joins, setJoins }: any) {
   );
 }
 
-function StepFormulas({ formulas, setFormulas }: any) {
+// ─────────────────────────────────────────────────────────────────────────────
+// STEP 4 — CUSTOM FIELDS (Visual Builder + SQL mode)
+// ─────────────────────────────────────────────────────────────────────────────
+
+interface CFFieldRef { ref: string; label: string; }
+
+function getCFFieldRefs(fields: any[]): CFFieldRef[] {
+  return fields
+    .filter((f: any) => f.columnName && f.columnName !== '*' && f.tableAlias)
+    .map((f: any) => ({
+      ref:   `"${f.tableAlias}"."${f.columnName}"`,
+      label: f.alias
+        ? `${f.alias} (${f.tableAlias}.${f.columnName})`
+        : `${f.tableAlias}.${f.columnName}`,
+    }));
+}
+
+function buildVisualSQL(vc: any): string {
+  if (!vc?.category) return '';
+  const resolveOp = (op: any): string => {
+    if (!op) return '';
+    return op.type === 'literal' ? String(op.value ?? '0') : String(op.fieldRef ?? '');
+  };
+  switch (vc.category) {
+    case 'arithmetic': {
+      const a = resolveOp(vc.operandA), b = resolveOp(vc.operandB);
+      return a && b && vc.operator ? `(${a}) ${vc.operator} (${b})` : '';
+    }
+    case 'string': {
+      const f0 = vc.args?.[0]?.fieldRef;
+      if (!f0 || !vc.fn) return '';
+      const n1 = vc.args?.[1]?.value ?? '1';
+      const n2 = vc.args?.[2]?.value ?? '1';
+      if (vc.fn === 'LEFT')      return `LEFT(${f0}, ${n1})`;
+      if (vc.fn === 'RIGHT')     return `RIGHT(${f0}, ${n1})`;
+      if (vc.fn === 'SUBSTRING') return `SUBSTRING(${f0} FROM ${n1} FOR ${n2})`;
+      if (vc.fn === 'UPPER')     return `UPPER(${f0})`;
+      if (vc.fn === 'LOWER')     return `LOWER(${f0})`;
+      if (vc.fn === 'TRIM')      return `TRIM(${f0})`;
+      if (vc.fn === 'CONCAT') {
+        const parts = (vc.args ?? []).map((a: any) =>
+          a.type === 'literal'
+            ? `'${String(a.value ?? '').replace(/'/g, "''")}'`
+            : a.fieldRef
+        ).filter(Boolean);
+        return parts.length ? `CONCAT(${parts.join(', ')})` : '';
+      }
+      return '';
+    }
+    case 'logic': {
+      const whens = (vc.caseWhens ?? []).map((w: any) => {
+        if (!w.condField || !w.condOp) return null;
+        const nullOp = w.condOp === 'IS NULL' || w.condOp === 'IS NOT NULL';
+        const cond = nullOp
+          ? `${w.condField} ${w.condOp}`
+          : `${w.condField} ${w.condOp} '${String(w.condVal ?? '').replace(/'/g, "''")}'`;
+        return `WHEN ${cond} THEN '${String(w.result ?? '').replace(/'/g, "''")}'`;
+      }).filter(Boolean);
+      if (!whens.length) return '';
+      const els = vc.caseElse != null ? ` ELSE '${String(vc.caseElse).replace(/'/g, "''")}'` : '';
+      return `CASE ${whens.join(' ')}${els} END`;
+    }
+    case 'date': {
+      const f = vc.dateField;
+      if (!f || !vc.dateFn) return '';
+      if (vc.dateFn === 'YEAR')    return `EXTRACT(YEAR FROM ${f})`;
+      if (vc.dateFn === 'MONTH')   return `EXTRACT(MONTH FROM ${f})`;
+      if (vc.dateFn === 'DAY')     return `EXTRACT(DAY FROM ${f})`;
+      if (vc.dateFn === 'TRUNC_Y') return `DATE_TRUNC('year', ${f})`;
+      if (vc.dateFn === 'TRUNC_M') return `DATE_TRUNC('month', ${f})`;
+      if (vc.dateFn === 'TRUNC_W') return `DATE_TRUNC('week', ${f})`;
+      return '';
+    }
+    case 'aggregation':
+      return vc.aggFn && vc.aggField ? `${vc.aggFn}(${vc.aggField})` : '';
+    default: return '';
+  }
+}
+
+function OperandPicker({ value, onChange, fieldRefs, numericOnly }: {
+  value: any; onChange: (v: any) => void; fieldRefs: CFFieldRef[]; numericOnly?: boolean;
+}) {
+  const isLiteral = !value || value.type === 'literal';
+  return (
+    <div className="flex gap-1.5 items-center flex-1 min-w-0">
+      <div className="flex rounded-md border border-border overflow-hidden text-xs font-semibold shrink-0">
+        <button onClick={() => onChange({ type: 'field', fieldRef: fieldRefs[0]?.ref ?? '' })}
+          className={`px-2.5 py-1.5 transition-colors ${!isLiteral ? 'bg-primary text-primary-foreground' : 'bg-background text-muted-foreground hover:bg-muted'}`}>
+          Field
+        </button>
+        <button onClick={() => onChange({ type: 'literal', value: '' })}
+          className={`px-2.5 py-1.5 transition-colors ${isLiteral ? 'bg-primary text-primary-foreground' : 'bg-background text-muted-foreground hover:bg-muted'}`}>
+          Nilai
+        </button>
+      </div>
+      {isLiteral ? (
+        <input type={numericOnly ? 'number' : 'text'} value={value?.value ?? ''}
+          onChange={e => onChange({ type: 'literal', value: e.target.value })}
+          placeholder={numericOnly ? '0' : 'teks...'}
+          className="flex-1 min-w-0 px-3 py-1.5 text-sm border border-border rounded-md bg-background focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono" />
+      ) : (
+        <select value={value?.fieldRef ?? ''}
+          onChange={e => onChange({ type: 'field', fieldRef: e.target.value })}
+          className="flex-1 min-w-0 px-3 py-1.5 text-sm border border-border rounded-md bg-background focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono">
+          <option value="">— pilih field —</option>
+          {fieldRefs.map(fr => <option key={fr.ref} value={fr.ref}>{fr.label}</option>)}
+        </select>
+      )}
+    </div>
+  );
+}
+
+function CFFieldPicker({ value, onChange, fieldRefs }: {
+  value: string; onChange: (v: string) => void; fieldRefs: CFFieldRef[];
+}) {
+  return (
+    <select value={value} onChange={e => onChange(e.target.value)}
+      className="flex-1 min-w-0 px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono">
+      <option value="">— pilih field —</option>
+      {fieldRefs.map(fr => <option key={fr.ref} value={fr.ref}>{fr.label}</option>)}
+    </select>
+  );
+}
+
+function VisualBuilderForm({ vc, onChange, fieldRefs }: {
+  vc: any; onChange: (vc: any) => void; fieldRefs: CFFieldRef[];
+}) {
+  const cat = vc?.category ?? 'arithmetic';
+  const update = (patch: any) => onChange({ ...vc, ...patch });
+
+  const CATS = [
+    { id: 'arithmetic',  label: 'Aritmatika', badge: '±' },
+    { id: 'string',      label: 'String',      badge: 'Aa' },
+    { id: 'logic',       label: 'Logika',      badge: 'if' },
+    { id: 'date',        label: 'Tanggal',     badge: '📅' },
+    { id: 'aggregation', label: 'Agregasi',    badge: 'Σ' },
+  ];
+
+  return (
+    <div className="space-y-4">
+      {/* Category pills */}
+      <div className="flex flex-wrap gap-2">
+        {CATS.map(c => (
+          <button key={c.id} onClick={() => onChange({ category: c.id })}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-semibold border transition-all ${
+              cat === c.id
+                ? 'bg-primary text-primary-foreground border-primary shadow-sm'
+                : 'bg-background text-muted-foreground border-border hover:border-primary/50'
+            }`}>
+            <span className="font-mono text-xs">{c.badge}</span> {c.label}
+          </button>
+        ))}
+      </div>
+
+      {/* ── Arithmetic ── */}
+      {cat === 'arithmetic' && (
+        <div className="space-y-3 p-4 bg-muted/20 rounded-xl border border-border">
+          <div>
+            <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1.5">Operand A</p>
+            <OperandPicker value={vc?.operandA} onChange={v => update({ operandA: v })} fieldRefs={fieldRefs} />
+          </div>
+          <div>
+            <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1.5">Operator</p>
+            <div className="flex gap-2">
+              {[{op:'+',label:'+ Tambah'},{op:'-',label:'− Kurang'},{op:'*',label:'× Kali'},{op:'/',label:'÷ Bagi'}].map(({op,label}) => (
+                <button key={op} onClick={() => update({ operator: op })}
+                  className={`flex-1 py-2 text-sm font-extrabold rounded-lg border transition-colors ${
+                    vc?.operator === op
+                      ? 'bg-primary text-primary-foreground border-primary'
+                      : 'bg-background text-foreground border-border hover:border-primary/50'
+                  }`}>{label}</button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1.5">Operand B</p>
+            <OperandPicker value={vc?.operandB} onChange={v => update({ operandB: v })} fieldRefs={fieldRefs} />
+          </div>
+        </div>
+      )}
+
+      {/* ── String ── */}
+      {cat === 'string' && (
+        <div className="space-y-3 p-4 bg-muted/20 rounded-xl border border-border">
+          <div>
+            <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1.5">Fungsi String</p>
+            <select value={vc?.fn ?? 'LEFT'}
+              onChange={e => onChange({ category: 'string', fn: e.target.value, args: [] })}
+              className="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/40">
+              {[
+                { fn: 'LEFT',      label: 'LEFT — N karakter dari kiri' },
+                { fn: 'RIGHT',     label: 'RIGHT — N karakter dari kanan' },
+                { fn: 'SUBSTRING', label: 'SUBSTRING — Potong dari posisi tertentu' },
+                { fn: 'UPPER',     label: 'UPPER — Jadikan huruf kapital' },
+                { fn: 'LOWER',     label: 'LOWER — Jadikan huruf kecil' },
+                { fn: 'TRIM',      label: 'TRIM — Hapus spasi di kiri-kanan' },
+                { fn: 'CONCAT',    label: 'CONCAT — Gabungkan beberapa nilai/field' },
+              ].map(({fn,label}) => <option key={fn} value={fn}>{label}</option>)}
+            </select>
+          </div>
+
+          {/* LEFT / RIGHT */}
+          {(vc?.fn === 'LEFT' || vc?.fn === 'RIGHT' || !vc?.fn) && (
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Field Sumber</p>
+              <CFFieldPicker value={vc?.args?.[0]?.fieldRef ?? ''} fieldRefs={fieldRefs}
+                onChange={ref => { const args=[...(vc?.args||[])]; args[0]={type:'field',fieldRef:ref}; update({args}); }} />
+              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Jumlah Karakter</p>
+              <input type="number" min={1} value={vc?.args?.[1]?.value ?? '3'}
+                onChange={e => { const args=[...(vc?.args||[{}])]; args[1]={type:'literal',value:e.target.value}; update({args}); }}
+                className="w-28 px-3 py-1.5 text-sm border border-border rounded-md bg-background focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono" />
+            </div>
+          )}
+
+          {/* SUBSTRING */}
+          {vc?.fn === 'SUBSTRING' && (
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Field Sumber</p>
+              <CFFieldPicker value={vc?.args?.[0]?.fieldRef ?? ''} fieldRefs={fieldRefs}
+                onChange={ref => { const args=[...(vc?.args||[])]; args[0]={type:'field',fieldRef:ref}; update({args}); }} />
+              <div className="flex gap-4">
+                <div>
+                  <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1">Dari Posisi</p>
+                  <input type="number" min={1} value={vc?.args?.[1]?.value ?? '1'}
+                    onChange={e => { const args=[...(vc?.args||[{},{},{}])]; args[1]={type:'literal',value:e.target.value}; update({args}); }}
+                    className="w-24 px-3 py-1.5 text-sm border border-border rounded-md bg-background focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono" />
+                </div>
+                <div>
+                  <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1">Panjang</p>
+                  <input type="number" min={1} value={vc?.args?.[2]?.value ?? '1'}
+                    onChange={e => { const args=[...(vc?.args||[{},{},{}])]; args[2]={type:'literal',value:e.target.value}; update({args}); }}
+                    className="w-24 px-3 py-1.5 text-sm border border-border rounded-md bg-background focus:outline-none focus:ring-2 focus:ring-primary/40 font-mono" />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* UPPER / LOWER / TRIM */}
+          {(vc?.fn === 'UPPER' || vc?.fn === 'LOWER' || vc?.fn === 'TRIM') && (
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Field Sumber</p>
+              <CFFieldPicker value={vc?.args?.[0]?.fieldRef ?? ''} fieldRefs={fieldRefs}
+                onChange={ref => update({ args: [{ type: 'field', fieldRef: ref }] })} />
+            </div>
+          )}
+
+          {/* CONCAT */}
+          {vc?.fn === 'CONCAT' && (
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Bagian-bagian (Field atau Teks Literal)</p>
+              {(vc?.args?.length ? vc.args : [{type:'field',fieldRef:''},{type:'field',fieldRef:''}]).map((arg: any, ai: number) => (
+                <div key={ai} className="flex items-center gap-2">
+                  <span className="text-xs text-muted-foreground font-mono w-5 shrink-0">{ai+1}.</span>
+                  <OperandPicker value={arg} fieldRefs={fieldRefs}
+                    onChange={v => { const args=[...(vc?.args||[{},{}])]; args[ai]=v; update({args}); }} />
+                  {(vc?.args?.length ?? 2) > 1 && (
+                    <button onClick={() => { const args=(vc?.args||[]).filter((_:any,i:number)=>i!==ai); update({args}); }}
+                      className="p-1.5 text-muted-foreground hover:text-destructive transition-colors shrink-0"><Trash2 size={13}/></button>
+                  )}
+                </div>
+              ))}
+              <button onClick={() => { const args=[...(vc?.args||[{},{}]),{type:'literal',value:''}]; update({args}); }}
+                className="flex items-center gap-1 text-xs text-primary font-semibold hover:underline">
+                <Plus size={12}/> Tambah bagian
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── Logic ── */}
+      {cat === 'logic' && (
+        <div className="space-y-3 p-4 bg-muted/20 rounded-xl border border-border">
+          <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider">CASE WHEN … THEN … END</p>
+          {(vc?.caseWhens ?? []).map((w: any, wi: number) => (
+            <div key={wi} className="flex flex-wrap items-end gap-2 p-3 bg-background border border-border rounded-xl">
+              <div className="flex-1 min-w-[140px]">
+                <p className="text-[10px] font-bold text-muted-foreground uppercase mb-1">Field</p>
+                <CFFieldPicker value={w.condField ?? ''} fieldRefs={fieldRefs}
+                  onChange={v => { const arr=[...(vc?.caseWhens||[])]; arr[wi]={...arr[wi],condField:v}; update({caseWhens:arr}); }} />
+              </div>
+              <div className="w-28 shrink-0">
+                <p className="text-[10px] font-bold text-muted-foreground uppercase mb-1">Operator</p>
+                <select value={w.condOp ?? '='} onChange={e => { const arr=[...(vc?.caseWhens||[])]; arr[wi]={...arr[wi],condOp:e.target.value}; update({caseWhens:arr}); }}
+                  className="w-full px-2 py-1.5 text-xs border border-border rounded-md bg-background focus:outline-none focus:ring-1 focus:ring-primary/40 font-mono">
+                  {['=','!=','>','<','>=','<=','LIKE','IS NULL','IS NOT NULL'].map(op=><option key={op} value={op}>{op}</option>)}
+                </select>
+              </div>
+              {w.condOp !== 'IS NULL' && w.condOp !== 'IS NOT NULL' && (
+                <div className="flex-1 min-w-[100px]">
+                  <p className="text-[10px] font-bold text-muted-foreground uppercase mb-1">Nilai</p>
+                  <input value={w.condVal ?? ''} onChange={e => { const arr=[...(vc?.caseWhens||[])]; arr[wi]={...arr[wi],condVal:e.target.value}; update({caseWhens:arr}); }}
+                    className="w-full px-2 py-1.5 text-xs border border-border rounded-md bg-background focus:outline-none" placeholder="nilai..."/>
+                </div>
+              )}
+              <div className="flex-1 min-w-[100px]">
+                <p className="text-[10px] font-bold text-muted-foreground uppercase mb-1">THEN (hasil)</p>
+                <input value={w.result ?? ''} onChange={e => { const arr=[...(vc?.caseWhens||[])]; arr[wi]={...arr[wi],result:e.target.value}; update({caseWhens:arr}); }}
+                  className="w-full px-2 py-1.5 text-xs border border-border rounded-md bg-background focus:outline-none" placeholder="hasil..."/>
+              </div>
+              <button onClick={() => { const arr=(vc?.caseWhens||[]).filter((_:any,i:number)=>i!==wi); update({caseWhens:arr}); }}
+                className="p-1.5 text-muted-foreground hover:text-destructive transition-colors shrink-0 self-end mb-0.5"><Trash2 size={14}/></button>
+            </div>
+          ))}
+          <button onClick={() => { const arr=[...(vc?.caseWhens||[]),{condField:fieldRefs[0]?.ref??'',condOp:'=',condVal:'',result:''}]; update({caseWhens:arr}); }}
+            className="flex items-center gap-1 text-xs text-primary font-semibold hover:underline">
+            <Plus size={12}/> Tambah kondisi WHEN
+          </button>
+          <div className="flex items-center gap-2 pt-1">
+            <span className="text-xs font-bold text-muted-foreground uppercase shrink-0">ELSE</span>
+            <input value={vc?.caseElse ?? ''} onChange={e => update({ caseElse: e.target.value })}
+              className="flex-1 px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/40"
+              placeholder="nilai default jika tidak ada kondisi cocok (kosong = NULL)"/>
+          </div>
+        </div>
+      )}
+
+      {/* ── Date ── */}
+      {cat === 'date' && (
+        <div className="space-y-3 p-4 bg-muted/20 rounded-xl border border-border">
+          <div>
+            <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1.5">Fungsi Tanggal</p>
+            <select value={vc?.dateFn ?? 'YEAR'} onChange={e => update({ dateFn: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/40">
+              {[
+                { fn: 'YEAR',    label: 'Ambil Tahun — EXTRACT(YEAR FROM ...)' },
+                { fn: 'MONTH',   label: 'Ambil Bulan — EXTRACT(MONTH FROM ...)' },
+                { fn: 'DAY',     label: 'Ambil Hari — EXTRACT(DAY FROM ...)' },
+                { fn: 'TRUNC_Y', label: 'Potong ke Tahun — DATE_TRUNC(year, ...)' },
+                { fn: 'TRUNC_M', label: 'Potong ke Bulan — DATE_TRUNC(month, ...)' },
+                { fn: 'TRUNC_W', label: 'Potong ke Minggu — DATE_TRUNC(week, ...)' },
+              ].map(({fn,label}) => <option key={fn} value={fn}>{label}</option>)}
+            </select>
+          </div>
+          <div>
+            <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1.5">Field Tanggal / Timestamp</p>
+            <CFFieldPicker value={vc?.dateField ?? ''} fieldRefs={fieldRefs} onChange={ref => update({ dateField: ref })} />
+          </div>
+        </div>
+      )}
+
+      {/* ── Aggregation ── */}
+      {cat === 'aggregation' && (
+        <div className="space-y-3 p-4 bg-muted/20 rounded-xl border border-border">
+          <div>
+            <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1.5">Fungsi Agregasi</p>
+            <div className="flex gap-2 flex-wrap">
+              {['SUM','AVG','COUNT','MIN','MAX'].map(fn => (
+                <button key={fn} onClick={() => update({ aggFn: fn })}
+                  className={`px-4 py-2 rounded-lg text-sm font-extrabold border transition-colors ${
+                    vc?.aggFn === fn
+                      ? 'bg-primary text-primary-foreground border-primary'
+                      : 'bg-background text-foreground border-border hover:border-primary/50'
+                  }`}>{fn}</button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <p className="text-xs font-bold text-muted-foreground uppercase tracking-wider mb-1.5">Field</p>
+            <CFFieldPicker value={vc?.aggField ?? ''} fieldRefs={fieldRefs} onChange={ref => update({ aggField: ref })} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StepCustomFields({ formulas, setFormulas, fields }: any) {
+  const [editIdx, setEditIdx] = React.useState<number | null>(null);
+  const [nameErrors, setNameErrors] = React.useState<Record<number, string>>({});
+
+  const fieldRefs = getCFFieldRefs(fields);
+
   const addFormula = () => {
-    setFormulas([...formulas, { name: `calc_${formulas.length + 1}`, expression: '', alias: '' }]);
+    const idx = formulas.length;
+    setFormulas([...formulas, {
+      name: `field_${idx + 1}`,
+      alias: '',
+      expression: '',
+      mode: 'visual',
+      visualConfig: { category: 'arithmetic' },
+    }]);
+    setEditIdx(idx);
+  };
+
+  const updateFormula = (idx: number, patch: any) => {
+    const arr = [...formulas];
+    arr[idx] = { ...arr[idx], ...patch };
+    // regenerate SQL when visual config changes
+    if (arr[idx].mode === 'visual' && arr[idx].visualConfig) {
+      arr[idx].expression = buildVisualSQL(arr[idx].visualConfig);
+    }
+    setFormulas(arr);
+  };
+
+  const deleteFormula = (idx: number) => {
+    setFormulas(formulas.filter((_: any, i: number) => i !== idx));
+    if (editIdx === idx) setEditIdx(null);
+    else if (editIdx !== null && editIdx > idx) setEditIdx(editIdx - 1);
+  };
+
+  const validateName = (name: string, idx: number): string => {
+    if (!name.trim()) return 'Nama tidak boleh kosong';
+    if (/\s/.test(name)) return 'Nama tidak boleh mengandung spasi';
+    if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) return 'Hanya huruf, angka, dan underscore (_)';
+    if (formulas.some((f: any, i: number) => i !== idx && f.name === name)) return 'Nama sudah dipakai formula lain';
+    return '';
   };
 
   return (
-    <div className="space-y-8 animate-in fade-in slide-in-from-right-4 duration-500">
+    <div className="space-y-6 animate-in fade-in slide-in-from-right-4 duration-500">
       <div>
-        <h2 className="text-2xl font-extrabold mb-2 text-foreground tracking-tight">Custom Formulas</h2>
-        <p className="text-muted-foreground font-medium">Write raw SQL expressions for advanced calculations.</p>
+        <h2 className="text-2xl font-extrabold mb-1 text-foreground tracking-tight flex items-center gap-2">
+          <Sigma size={22} className="text-primary" /> Custom Fields
+        </h2>
+        <p className="text-muted-foreground font-medium">
+          Buat kolom kalkulasi dari field Step 2. Gunakan <strong>Visual Builder</strong> untuk operasi umum,
+          atau <strong>SQL Lanjutan</strong> untuk ekspresi bebas.
+        </p>
       </div>
 
-      <div className="space-y-5">
-        {formulas.map((f: any, i: number) => (
-          <div key={i} className="flex flex-col gap-4 p-6 bg-card border border-border rounded-xl shadow-sm relative group hover:border-primary/30 transition-colors">
-            <button onClick={() => setFormulas(formulas.filter((_:any, idx:number) => idx !== i))} className="absolute top-4 right-4 p-2 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-lg opacity-0 group-hover:opacity-100 transition-all">
-              <Trash2 size={18} />
-            </button>
-            <div className="flex gap-6 items-start pr-12">
-              <div className="w-1/3">
-                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-2">Identifier</label>
-                <input value={f.name} onChange={e => { const arr = [...formulas]; arr[i].name = e.target.value; setFormulas(arr); }} className="w-full bg-muted/50 border-2 border-input focus:border-primary rounded-lg px-4 py-2 text-sm font-mono font-bold focus:outline-none shadow-sm transition-colors" placeholder="e.g. margin_calc" />
-              </div>
-              <div className="w-1/3">
-                <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-2">Display Name</label>
-                <input value={f.alias} onChange={e => { const arr = [...formulas]; arr[i].alias = e.target.value; setFormulas(arr); }} className="w-full bg-muted/50 border-2 border-input focus:border-primary rounded-lg px-4 py-2 text-sm font-semibold focus:outline-none shadow-sm transition-colors" placeholder="e.g. Profit Margin" />
-              </div>
-            </div>
-            <div>
-              <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-2">SQL Expression</label>
-              <textarea 
-                value={f.expression} 
-                onChange={e => { const arr = [...formulas]; arr[i].expression = e.target.value; setFormulas(arr); }} 
-                className="w-full bg-sidebar text-primary-foreground border-none rounded-xl px-5 py-4 text-sm font-mono font-medium focus:ring-2 focus:ring-primary outline-none shadow-inner" 
-                rows={3}
-                placeholder={`e.g. "t1"."revenue" - "t1"."cost"`}
-              />
-            </div>
+      {fieldRefs.length === 0 && (
+        <div className="flex items-start gap-3 p-4 bg-amber-50 border border-amber-200 rounded-xl text-sm text-amber-800">
+          <AlertCircle size={18} className="shrink-0 mt-0.5" />
+          <span>
+            Belum ada field spesifik di Step 2. Kembali ke Step 2 dan tambahkan field (bukan <code className="font-mono text-xs bg-amber-100 px-1 rounded">*</code>) —
+            field tersebut akan muncul sebagai pilihan di Visual Builder.
+          </span>
+        </div>
+      )}
+
+      <div className="space-y-3">
+        {formulas.length === 0 && (
+          <div className="text-center py-12 border-2 border-dashed border-border rounded-xl bg-muted/20">
+            <Sigma size={40} className="mx-auto mb-4 text-muted-foreground/40" />
+            <p className="text-muted-foreground font-medium">Belum ada custom field. Klik tombol di bawah untuk menambahkan.</p>
           </div>
-        ))}
+        )}
+
+        {formulas.map((f: any, i: number) => {
+          const isOpen = editIdx === i;
+          const mode = f.mode ?? 'sql'; // backward compat: old formulas = sql mode
+          const previewSQL = mode === 'visual' ? buildVisualSQL(f.visualConfig) : f.expression;
+          const nameErr = nameErrors[i] ?? '';
+
+          return (
+            <div key={i} className={`border rounded-xl shadow-sm transition-all overflow-hidden ${
+              isOpen ? 'border-primary/60 shadow-primary/10' : 'border-border bg-card hover:border-primary/30'
+            }`}>
+              {/* ── Collapsed header ── */}
+              <div className={`flex items-center gap-3 p-4 ${isOpen ? 'bg-primary/5' : ''}`}>
+                <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 text-xs font-bold ${
+                  mode === 'visual' ? 'bg-violet-100 text-violet-700' : 'bg-amber-100 text-amber-700'
+                }`}>
+                  {mode === 'visual' ? '✦' : '<>'}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-bold font-mono text-sm">{f.name || '(tanpa nama)'}</span>
+                    {f.alias && <span className="text-xs text-muted-foreground">→ "{f.alias}"</span>}
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
+                      mode === 'visual' ? 'bg-violet-100 text-violet-600' : 'bg-amber-100 text-amber-600'
+                    }`}>{mode === 'visual' ? 'Visual' : 'SQL'}</span>
+                  </div>
+                  {previewSQL
+                    ? <p className="text-xs font-mono text-muted-foreground mt-0.5 truncate">{previewSQL}</p>
+                    : <p className="text-xs text-muted-foreground/60 italic mt-0.5">Belum dikonfigurasi</p>
+                  }
+                  {nameErr && <p className="text-xs text-destructive mt-0.5">{nameErr}</p>}
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button onClick={() => setEditIdx(isOpen ? null : i)}
+                    className={`p-2 rounded-lg transition-colors ${isOpen ? 'bg-primary/20 text-primary' : 'text-muted-foreground hover:bg-muted'}`}>
+                    {isOpen ? <ChevronUp size={16}/> : <ChevronDown size={16}/>}
+                  </button>
+                  <button onClick={() => deleteFormula(i)}
+                    className="p-2 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-lg transition-colors">
+                    <Trash2 size={16}/>
+                  </button>
+                </div>
+              </div>
+
+              {/* ── Expanded editor ── */}
+              {isOpen && (
+                <div className="border-t border-border bg-card p-5 space-y-5">
+                  {/* Name + Alias */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-1.5">
+                        Nama Identifikasi <span className="text-destructive">*</span>
+                      </label>
+                      <input value={f.name}
+                        onChange={e => {
+                          const err = validateName(e.target.value, i);
+                          setNameErrors(prev => ({ ...prev, [i]: err }));
+                          updateFormula(i, { name: e.target.value });
+                        }}
+                        placeholder="misal: margin_persen"
+                        className={`w-full px-3 py-2 font-mono text-sm border-2 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30 ${
+                          nameErr ? 'border-destructive bg-destructive/5' : 'border-input bg-card'
+                        }`}
+                      />
+                      {nameErr
+                        ? <p className="text-xs text-destructive mt-1">{nameErr}</p>
+                        : <p className="text-[10px] text-muted-foreground mt-1">Hanya huruf, angka, underscore. Tidak boleh ada spasi.</p>
+                      }
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-1.5">Nama Tampilan (Header Kolom)</label>
+                      <input value={f.alias}
+                        onChange={e => updateFormula(i, { alias: e.target.value })}
+                        placeholder="misal: Margin (%)"
+                        className="w-full px-3 py-2 text-sm border-2 border-input bg-card rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Mode toggle */}
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <span className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Mode:</span>
+                    <div className="flex rounded-lg border border-border overflow-hidden">
+                      <button onClick={() => updateFormula(i, { mode: 'visual', visualConfig: f.visualConfig || { category: 'arithmetic' } })}
+                        className={`flex items-center gap-1.5 px-4 py-2 text-sm font-semibold transition-colors ${
+                          mode === 'visual' ? 'bg-primary text-primary-foreground' : 'bg-background text-muted-foreground hover:bg-muted'
+                        }`}>
+                        <Wand2 size={14}/> Visual Builder
+                      </button>
+                      <button onClick={() => updateFormula(i, { mode: 'sql' })}
+                        className={`flex items-center gap-1.5 px-4 py-2 text-sm font-semibold transition-colors ${
+                          mode === 'sql' ? 'bg-primary text-primary-foreground' : 'bg-background text-muted-foreground hover:bg-muted'
+                        }`}>
+                        <Code2 size={14}/> SQL Lanjutan
+                      </button>
+                    </div>
+                    {mode === 'visual' && (
+                      <span className="text-xs text-muted-foreground">SQL di-generate otomatis dari form di bawah</span>
+                    )}
+                  </div>
+
+                  {/* Visual builder */}
+                  {mode === 'visual' && (
+                    <VisualBuilderForm
+                      vc={f.visualConfig || { category: 'arithmetic' }}
+                      onChange={vc => updateFormula(i, { visualConfig: vc })}
+                      fieldRefs={fieldRefs}
+                    />
+                  )}
+
+                  {/* SQL textarea (lanjutan) */}
+                  {mode === 'sql' && (
+                    <div>
+                      <label className="text-xs font-bold text-muted-foreground uppercase tracking-wider block mb-1.5">Ekspresi SQL</label>
+                      <textarea value={f.expression}
+                        onChange={e => updateFormula(i, { expression: e.target.value })}
+                        className="w-full bg-sidebar text-primary-foreground border-none rounded-xl px-5 py-4 text-sm font-mono font-medium focus:ring-2 focus:ring-primary outline-none shadow-inner"
+                        rows={3}
+                        placeholder={`cth: "t1"."harga" * "t1"."qty" * (1 - "t1"."diskon" / 100)`}
+                      />
+                    </div>
+                  )}
+
+                  {/* SQL preview (visual mode) */}
+                  {mode === 'visual' && (
+                    <div className={`rounded-lg px-4 py-3 border text-sm font-mono ${
+                      previewSQL
+                        ? 'bg-sidebar text-primary-foreground border-transparent'
+                        : 'bg-muted/30 text-muted-foreground border-dashed border-border'
+                    }`}>
+                      <span className="text-[10px] font-bold uppercase tracking-wider opacity-60 mr-2">SQL:</span>
+                      {previewSQL || 'Lengkapi form di atas untuk melihat preview SQL…'}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
+
       <button onClick={addFormula} className="flex items-center gap-2 text-sm font-bold text-primary hover:text-primary-foreground border-2 border-dashed border-primary/40 p-4 rounded-xl w-full justify-center bg-primary/5 hover:bg-primary transition-all duration-300 shadow-sm">
-        <Plus size={18} /> Add Formula
+        <Plus size={18}/> Tambah Custom Field
       </button>
     </div>
   );
