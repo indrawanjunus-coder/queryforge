@@ -16,7 +16,7 @@ import autoTable from 'jspdf-autotable';
 import {
   ArrowLeft, Type, Image as ImageIcon, Minus, Calendar, Columns,
   GripVertical, Trash2, Save, Printer, RefreshCcw, X,
-  ArrowUpDown, Settings2, ZoomIn, ZoomOut,
+  ArrowUpDown, Settings2, ZoomIn, ZoomOut, Table2,
 } from 'lucide-react';
 import {
   DndContext, DragOverlay,
@@ -33,7 +33,7 @@ const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
 // Types
 // ─────────────────────────────────────────────────────────────────────────────
 type Orientation = 'portrait' | 'landscape';
-type ElType = 'column' | 'static-text' | 'logo' | 'divider' | 'spacer' | 'print-date';
+type ElType = 'column' | 'static-text' | 'logo' | 'divider' | 'spacer' | 'print-date' | 'table';
 type Align = 'left' | 'center' | 'right';
 type TextSize = 'sm' | 'base' | 'lg' | 'xl';
 type NumFmt = 'text' | 'number' | 'decimal2';
@@ -137,7 +137,8 @@ function parsePalId(id: string): { elType: ElType; columnKey?: string; label: st
     const columnKey = rest.slice(4);
     return { elType: 'column', columnKey, label: columnKey };
   }
-  const elType = rest as Exclude<ElType, 'column'>;
+  if (rest === 'table') return { elType: 'table', label: 'Tabel Data' };
+  const elType = rest as Exclude<ElType, 'column' | 'table'>;
   return { elType, label: PAL_LABELS[elType] ?? elType };
 }
 
@@ -596,6 +597,7 @@ export default function ReportLayoutEditor() {
   const [orientation, setOrientation] = useState<Orientation>('portrait');
   const [tableX, setTableX]           = useState(80);
   const [tableY, setTableY]           = useState(400);
+  const [showTable, setShowTable]     = useState(false);
   const [zoom, setZoom]               = useState(80);
   const zoomRef = useRef(80);
   useEffect(() => { zoomRef.current = zoom; }, [zoom]);
@@ -631,6 +633,9 @@ export default function ReportLayoutEditor() {
         if (cfg?.orientation === 'landscape' || cfg?.orientation === 'portrait') setOrientation(cfg.orientation);
         if (typeof cfg?.tableX === 'number') setTableX(cfg.tableX);
         if (typeof cfg?.tableY === 'number') setTableY(cfg.tableY);
+        // showTable: explicit flag, or infer from existing columns in legacy layouts
+        if (typeof cfg?.showTable === 'boolean') setShowTable(cfg.showTable);
+        else if (Array.isArray(cfg?.elements) && cfg.elements.some((e: any) => e.type === 'column')) setShowTable(true);
         setLoaded(true);
       })
       .catch(() => setLoaded(true));
@@ -653,7 +658,7 @@ export default function ReportLayoutEditor() {
       const r = await fetch(`${BASE}/api/reports/${reportId}/layout`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ layoutConfig: { elements, orientation, tableX, tableY } }),
+        body: JSON.stringify({ layoutConfig: { elements, orientation, tableX, tableY, showTable } }),
       });
       if (!r.ok) throw new Error();
       toast.success('Layout berhasil disimpan');
@@ -709,7 +714,7 @@ export default function ReportLayoutEditor() {
         }
       }
 
-      if (columnEls.length > 0) {
+      if (showTable && columnEls.length > 0) {
         const rows = (data.rows ?? []) as Record<string, any>[];
         const head = [columnEls.map(c => c.label || c.columnKey || '')];
         const body = rows.map(row => columnEls.map(c => {
@@ -768,22 +773,26 @@ export default function ReportLayoutEditor() {
       y = Math.max(0, Math.min((translated.top  - paperRect.top)  / s, page.h - 20));
     }
 
+    if (parsed.elType === 'table') {
+      if (showTable) { toast('Tabel data sudah ada di kanvas'); return; }
+      setTableX(x); setTableY(y);
+      setShowTable(true);
+      setSelectedId('__table__');
+      return;
+    }
+
     if (parsed.columnKey) {
       const newCol: ColumnEl = { id: genId(), type: 'column', columnKey: parsed.columnKey, label: '', align: 'left', format: 'text', width: 140 };
       setElements(prev => [...prev, newCol]);
       setSelectedId(newCol.id);
-      // Position table at drop location only for the first column
-      setElements(prev => {
-        const cols = prev.filter(el => el.type === 'column');
-        if (cols.length === 1) { setTableX(x); setTableY(y); }
-        return prev;
-      });
+      // If table not yet visible, show it at drop location
+      if (!showTable) { setTableX(x); setTableY(y); setShowTable(true); }
     } else {
-      const newEl = makeDefault(parsed.elType as Exclude<ElType, 'column'>, x, y, page);
+      const newEl = makeDefault(parsed.elType as Exclude<ElType, 'column' | 'table'>, x, y, page);
       setElements(prev => [...prev, newEl]);
       setSelectedId(newEl.id);
     }
-  }, [page]);
+  }, [page, showTable]);
 
   // ── Loading state ──
   if (isLoading || !loaded) return (
@@ -848,6 +857,11 @@ export default function ReportLayoutEditor() {
               <p className="text-[9px] font-bold text-muted-foreground uppercase tracking-widest mb-2 px-1">Elemen Bebas</p>
               <p className="text-[9px] text-muted-foreground px-1 mb-2">Seret & taruh di mana saja ↗</p>
               <div className="space-y-0.5">
+                {/* Table data — special drag item */}
+                {canEdit
+                  ? <PaletteItem dragId="pal-table" label="Tabel Data" sub="Data dari query" icon={<Table2 size={13}/>} color="text-primary" />
+                  : <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground opacity-50"><Table2 size={13}/> Tabel Data</div>
+                }
                 {[
                   { type: 'static-text' as const, label: 'Teks Statis',  sub: 'Judul / keterangan',   icon: <Type size={13}/> },
                   { type: 'logo'        as const, label: 'Logo',         sub: 'Gambar perusahaan',     icon: <ImageIcon size={13}/> },
@@ -927,7 +941,7 @@ export default function ReportLayoutEditor() {
                 ))}
 
                 {/* Table block */}
-                {columnEls.length > 0 && (
+                {showTable && (
                   <TableBlock
                     columns={columnEls} tx={tableX} ty={tableY}
                     selected={isTableSel} canEdit={canEdit} zoomRef={zoomRef}
@@ -965,6 +979,7 @@ export default function ReportLayoutEditor() {
                 onDelete={() => {
                   if (isTableSel) {
                     setElements(p => p.filter(e => e.type !== 'column'));
+                    setShowTable(false);
                     setSelectedId(null);
                   } else if (selectedEl) {
                     removeEl(selectedEl.id);
