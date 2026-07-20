@@ -16,8 +16,8 @@ import { useRoute, Link } from 'wouter';
 import { useGetReport } from '@workspace/api-client-react';
 import {
   ArrowLeft, Type, Image as ImageIcon, Minus, Calendar, Columns,
-  GripVertical, Trash2, Save, Printer, RefreshCcw, X, Plus,
-  ArrowUpDown, Settings2, RotateCcw,
+  GripVertical, Trash2, Save, Printer, RefreshCcw, X,
+  ArrowUpDown, Settings2, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import {
   DndContext, DragOverlay, closestCenter,
@@ -44,7 +44,7 @@ type Align = 'left' | 'center' | 'right';
 type TextSize = 'sm' | 'base' | 'lg' | 'xl';
 type NumFmt = 'text' | 'number' | 'decimal2';
 
-interface ColumnEl    { id: string; type: 'column'; columnKey: string; label?: string; align?: Align; format?: NumFmt; }
+interface ColumnEl    { id: string; type: 'column'; columnKey: string; label?: string; align?: Align; format?: NumFmt; width?: number; }
 interface StaticTextEl{ id: string; type: 'static-text'; text: string; bold?: boolean; size?: TextSize; align?: Align; }
 interface LogoEl      { id: string; type: 'logo'; dataUrl?: string; height?: number; align?: Align; }
 interface DividerEl   { id: string; type: 'divider'; }
@@ -279,32 +279,86 @@ function SortableHeaderEl({
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Column resize handle — draggable right border of a <th>
+// ─────────────────────────────────────────────────────────────────────────────
+function ColResizeHandle({
+  colId, width, zoomRef, onUpdate,
+}: { colId: string; width: number; zoomRef: React.MutableRefObject<number>; onUpdate: (id: string, patch: any) => void; }) {
+  const startX = useRef<number | null>(null);
+  const startW = useRef(width);
+
+  const onMouseDown = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    startX.current = e.clientX;
+    startW.current = width;
+
+    const onMove = (ev: MouseEvent) => {
+      if (startX.current === null) return;
+      const delta = (ev.clientX - startX.current) / (zoomRef.current / 100);
+      onUpdate(colId, { width: Math.max(60, Math.round(startW.current + delta)) });
+    };
+    const onUp = () => {
+      startX.current = null;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  return (
+    <div
+      className="absolute right-0 inset-y-0 w-3 cursor-col-resize z-20 group/rz"
+      onMouseDown={onMouseDown}
+      onClick={e => e.stopPropagation()}
+      title="Seret untuk ubah lebar kolom"
+    >
+      {/* Visible resize indicator line */}
+      <div className="absolute right-0 inset-y-0 w-0.5 bg-gray-300 opacity-0 group-hover/rz:opacity-100 group-active/rz:opacity-100 group-active/rz:bg-primary transition-all" />
+      {/* Wide invisible hit area */}
+      <div className="absolute inset-0" />
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Sortable column header (horizontal in table)
 // ─────────────────────────────────────────────────────────────────────────────
 function SortableColTh({
   col, selected, canEdit, isInsertTarget,
-  onSelect, onDelete,
+  onSelect, onDelete, onUpdate, zoomRef,
 }: {
   col: ColumnEl; selected: boolean; canEdit: boolean; isInsertTarget: boolean;
   onSelect: () => void; onDelete: () => void;
+  onUpdate: (id: string, patch: any) => void;
+  zoomRef: React.MutableRefObject<number>;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: col.id, data: { zone: 'table' },
   });
+  const colW = col.width ?? 140;
 
   return (
     <>
-      {/* Left vertical insert line */}
-      {isInsertTarget && <td className="w-0.5 p-0 bg-primary pointer-events-none" style={{ minWidth: 2 }} />}
+      {/* Vertical insert indicator */}
+      {isInsertTarget && <td className="p-0 bg-primary pointer-events-none" style={{ width: 2, minWidth: 2 }} />}
       <th
         ref={setNodeRef}
-        style={{ transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.2 : 1 }}
+        style={{
+          transform: CSS.Transform.toString(transform),
+          transition,
+          opacity: isDragging ? 0.2 : 1,
+          width: colW,
+          minWidth: colW,
+          position: 'relative',
+        }}
         onClick={onSelect}
-        className={`group relative border-b-2 border-gray-700 px-3 py-2.5 cursor-pointer select-none whitespace-nowrap transition-all
+        className={`group/col border-b-2 border-gray-700 px-3 py-2.5 cursor-pointer select-none overflow-visible transition-all
           ${col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left'}
           ${selected ? 'bg-primary/15 !border-b-primary' : 'bg-gray-100 hover:bg-primary/5'}`}
       >
-        <div className={`flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-gray-700
+        <div className={`flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-gray-700 truncate
           ${col.align === 'right' ? 'justify-end' : col.align === 'center' ? 'justify-center' : 'justify-start'}`}>
           {canEdit && (
             <span {...attributes} {...listeners} onClick={e => e.stopPropagation()}
@@ -312,15 +366,19 @@ function SortableColTh({
               <GripVertical size={10} />
             </span>
           )}
-          {col.label || col.columnKey || '—'}
+          <span className="truncate">{col.label || col.columnKey || '—'}</span>
         </div>
-        {/* Delete */}
+
+        {/* Delete ✕ */}
         {canEdit && (
           <button onClick={e => { e.stopPropagation(); onDelete(); }}
-            className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-100 text-red-500 hover:bg-red-500 hover:text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity z-10">
+            className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-100 text-red-500 hover:bg-red-500 hover:text-white flex items-center justify-center opacity-0 group-hover/col:opacity-100 transition-opacity z-30">
             <X size={8} />
           </button>
         )}
+
+        {/* Resize handle on right edge */}
+        {canEdit && <ColResizeHandle colId={col.id} width={colW} zoomRef={zoomRef} onUpdate={onUpdate} />}
       </th>
     </>
   );
@@ -369,6 +427,24 @@ function PropertiesPanel({
               <option value="number">Angka ribuan (1.234)</option>
               <option value="decimal2">Desimal 2 angka (1.234,56)</option>
             </Sel>
+          </div>
+          <div>
+            <L c="Lebar Kolom" />
+            <div className="flex gap-2 items-center">
+              <Inp
+                type="number" min={60} max={800} step={10}
+                value={el.width ?? 140}
+                onChange={e => onUpdate({ width: Math.max(60, parseInt(e.target.value) || 140) })}
+                className="flex-1"
+              />
+              <span className="text-xs text-muted-foreground shrink-0">px</span>
+              <button
+                onClick={() => onUpdate({ width: undefined })}
+                className="text-[11px] text-muted-foreground border border-border rounded-lg px-2 py-1.5 hover:bg-muted transition-colors shrink-0"
+                title="Reset ke lebar otomatis"
+              >Auto</button>
+            </div>
+            <p className="text-[10px] text-muted-foreground mt-1">Atau seret tepi kanan kolom di tabel</p>
           </div>
         </>}
 
@@ -463,6 +539,9 @@ export default function ReportLayoutEditor() {
   const [loaded, setLoaded]           = useState(false);
   const [selectedId, setSelectedId]   = useState<string | null>(null);
   const [orientation, setOrientation] = useState<Orientation>('portrait');
+  const [zoom, setZoom]               = useState(80); // percent
+  const zoomRef = useRef(80);
+  useEffect(() => { zoomRef.current = zoom; }, [zoom]);
   const [isSaving, setIsSaving]       = useState(false);
   const [isPrinting, setIsPrinting]   = useState(false);
 
@@ -706,22 +785,49 @@ export default function ReportLayoutEditor() {
           </aside>
 
           {/* ── Center: A4 canvas ── */}
-          <main className="flex-1 overflow-auto bg-[#e0e0e0] flex flex-col items-center py-8 px-10 gap-3">
+          <main className="flex-1 overflow-auto bg-[#e0e0e0] flex flex-col items-center py-6 px-10 gap-4">
 
-            {/* Hint bar */}
-            <div className="flex items-center gap-4 text-[10px] text-gray-500 bg-white/70 rounded-full px-4 py-1.5 shadow-sm backdrop-blur-sm">
+            {/* Toolbar: hint + zoom controls */}
+            <div className="flex items-center gap-3 text-[10px] text-gray-500 bg-white/80 rounded-full px-4 py-1.5 shadow-sm backdrop-blur-sm flex-wrap justify-center sticky top-0 z-10">
               <span>📐 A4 {orientation === 'portrait' ? '210×297mm' : '297×210mm'}</span>
-              <span>|</span>
-              <span><GripVertical size={10} className="inline"/> Seret dari panel kiri untuk menambah</span>
-              <span>|</span>
-              <span><GripVertical size={10} className="inline"/> Seret handle untuk urutan ulang</span>
+              <span className="text-gray-300">|</span>
+              <span><GripVertical size={10} className="inline"/> Seret dari kiri · Seret tepi kolom untuk resize</span>
+              <span className="text-gray-300">|</span>
+              {/* Zoom controls */}
+              <div className="flex items-center gap-0.5 bg-gray-100 rounded-full px-1.5 py-0.5">
+                <button
+                  onClick={() => setZoom(z => Math.max(30, z - 10))}
+                  className="w-6 h-6 flex items-center justify-center rounded-full hover:bg-white hover:shadow-sm transition-all text-gray-600"
+                  title="Zoom out (−10%)">
+                  <ZoomOut size={12} />
+                </button>
+                <button
+                  onClick={() => setZoom(100)}
+                  className="text-[11px] font-bold text-gray-700 hover:text-primary transition-colors w-11 text-center tabular-nums"
+                  title="Klik untuk reset ke 100%">
+                  {zoom}%
+                </button>
+                <button
+                  onClick={() => setZoom(z => Math.min(200, z + 10))}
+                  className="w-6 h-6 flex items-center justify-center rounded-full hover:bg-white hover:shadow-sm transition-all text-gray-600"
+                  title="Zoom in (+10%)">
+                  <ZoomIn size={12} />
+                </button>
+              </div>
             </div>
 
-            {/* Paper */}
-            <div
-              className="bg-white shadow-2xl rounded-sm ring-1 ring-black/10 flex-shrink-0"
-              style={{ width: page.w, minHeight: page.h, padding: `${page.py} ${page.px}` }}
-            >
+            {/* Paper wrapper — sized to the zoomed dimensions so scroll works correctly */}
+            <div style={{ width: page.w * zoom / 100, minHeight: page.h * zoom / 100, flexShrink: 0, overflow: 'visible' }}>
+              <div
+                className="bg-white shadow-2xl rounded-sm ring-1 ring-black/10"
+                style={{
+                  width: page.w,
+                  minHeight: page.h,
+                  padding: `${page.py} ${page.px}`,
+                  transform: `scale(${zoom / 100})`,
+                  transformOrigin: 'top left',
+                }}
+              >
               {/* ══ HEADER ZONE ══ */}
               <SortableContext items={headerEls.map(e => e.id)} strategy={verticalListSortingStrategy}>
                 <div className="relative pl-8 pr-8 space-y-2">
@@ -752,7 +858,13 @@ export default function ReportLayoutEditor() {
               ) : (
                 <SortableContext items={columnEls.map(e => e.id)} strategy={horizontalListSortingStrategy}>
                   <div className="overflow-x-auto mt-4">
-                    <table className="w-full border-collapse text-sm">
+                    <table
+                      className="border-collapse text-sm"
+                      style={{ tableLayout: 'fixed', width: columnEls.reduce((s, c) => s + (c.width ?? 140), 0) }}
+                    >
+                      <colgroup>
+                        {columnEls.map(c => <col key={c.id} style={{ width: c.width ?? 140 }} />)}
+                      </colgroup>
                       <thead>
                         <tr>
                           {columnEls.map(col => (
@@ -763,6 +875,8 @@ export default function ReportLayoutEditor() {
                               isInsertTarget={insertTargetId === col.id}
                               onSelect={() => setSelectedId(col.id)}
                               onDelete={() => removeEl(col.id)}
+                              onUpdate={updateEl}
+                              zoomRef={zoomRef}
                             />
                           ))}
                         </tr>
@@ -772,7 +886,8 @@ export default function ReportLayoutEditor() {
                           <tr key={ri} className={ri%2===1?'bg-gray-50':'bg-white'}>
                             {columnEls.map(col => (
                               <td key={col.id}
-                                className={`px-3 py-2 text-gray-400 text-xs border-b border-gray-100 ${col.align==='right'?'text-right':col.align==='center'?'text-center':'text-left'}`}>
+                                style={{ width: col.width ?? 140, maxWidth: col.width ?? 140 }}
+                                className={`px-3 py-2 text-gray-400 text-xs border-b border-gray-100 overflow-hidden text-ellipsis whitespace-nowrap ${col.align==='right'?'text-right':col.align==='center'?'text-center':'text-left'}`}>
                                 {sampleVal(col.format)}
                               </td>
                             ))}
@@ -791,7 +906,8 @@ export default function ReportLayoutEditor() {
                   <p className="text-[11px] mt-1">Seret elemen dari panel kiri ke halaman ini</p>
                 </div>
               )}
-            </div>
+            </div>{/* end inner paper */}
+            </div>{/* end zoom wrapper */}
           </main>
 
           {/* ── Right: Properties ── */}
