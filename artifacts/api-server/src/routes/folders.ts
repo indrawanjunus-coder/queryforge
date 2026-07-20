@@ -236,17 +236,45 @@ router.get("/available-tables", requireAuth, adminOnly, async (_req, res) => {
   }
 });
 
-// GET /folders/:tableName/files — list files in a folder
+// GET /folders/:tableName/files — list files in a folder (local or GDrive)
 router.get("/:tableName/files", requireAuth, adminOnly, async (req, res) => {
   const tbl = str(req.params.tableName);
   try {
     assertTableName(tbl);
-    const cfgRow = await pool.query<{ folder_path: string | null }>(
-      `SELECT folder_path FROM table_sync_config WHERE table_name = $1`, [tbl]
+    const cfgRow = await pool.query<{
+      folder_path: string | null;
+      source_type: string | null;
+      gdrive_folder_id: string | null;
+    }>(
+      `SELECT folder_path, source_type, gdrive_folder_id FROM table_sync_config WHERE table_name = $1`,
+      [tbl]
     );
-    const customPath = cfgRow.rows[0]?.folder_path ?? null;
+    const cfg = cfgRow.rows[0];
+
+    if (cfg?.source_type === "gdrive") {
+      // List files from Google Drive
+      try {
+        const gdCfg = await getGDriveSettings();
+        if (!gdCfg) { res.json([]); return; }
+        const auth   = buildGDriveAuth(gdCfg.service_account_json);
+        const fid    = cfg.gdrive_folder_id || await findOrCreateFolder(auth, tbl, gdCfg.root_folder_id);
+        const gfiles = await listGDriveFiles(auth, fid);
+        res.json(gfiles.map(f => ({
+          name:     f.name,
+          size:     parseInt(f.size) || 0,
+          mtime:    f.modifiedTime,
+          source:   "gdrive",
+        })));
+      } catch {
+        res.json([]);
+      }
+      return;
+    }
+
+    // Local files (default)
+    const customPath = cfg?.folder_path ?? null;
     const files = listFolderFiles(tbl, customPath).map(f => ({
-      name: f.name, size: f.size, mtime: f.mtime.toISOString(),
+      name: f.name, size: f.size, mtime: f.mtime.toISOString(), source: "local",
     }));
     res.json(files);
   } catch (err: any) {

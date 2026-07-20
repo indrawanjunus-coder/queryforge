@@ -1107,24 +1107,35 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
         <div className="border-t border-border">
           {/* Upload bar */}
           <div className="px-5 py-3 flex items-center justify-between gap-3 bg-muted/10">
-            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-              File di Folder ({files.length})
-            </p>
+            <div className="flex items-center gap-2">
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+                File di Folder ({files.length})
+              </p>
+              {folder.source_type === 'gdrive' && (
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 border border-blue-200">
+                  Google Drive
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-2">
               <button onClick={loadFiles} disabled={filesLoading} title="Refresh"
                 className="p-1.5 rounded-md border border-border hover:bg-muted transition-colors text-muted-foreground">
                 <RefreshCcw size={13} className={filesLoading ? 'animate-spin' : ''} />
               </button>
-              <button
-                onClick={() => fileRef.current?.click()}
-                disabled={uploading || !folder.enabled}
-                className="flex items-center gap-1.5 text-xs px-3 py-1.5 border border-primary/40 text-primary bg-primary/5 rounded-lg hover:bg-primary/10 disabled:opacity-50 transition-colors font-semibold">
-                {uploading ? <><Loader2 size={12} className="animate-spin" />Mengupload…</> : <><Upload size={12} />Upload File</>}
-              </button>
-              <input ref={fileRef} type="file"
-                accept=".csv,.xlsx,.xls,.ods,.tsv,.txt"
-                className="hidden"
-                onChange={e => { const f = e.target.files?.[0]; if (f) handleUpload(f); e.target.value = ''; }} />
+              {folder.source_type !== 'gdrive' && (
+                <>
+                  <button
+                    onClick={() => fileRef.current?.click()}
+                    disabled={uploading || !folder.enabled}
+                    className="flex items-center gap-1.5 text-xs px-3 py-1.5 border border-primary/40 text-primary bg-primary/5 rounded-lg hover:bg-primary/10 disabled:opacity-50 transition-colors font-semibold">
+                    {uploading ? <><Loader2 size={12} className="animate-spin" />Mengupload…</> : <><Upload size={12} />Upload File</>}
+                  </button>
+                  <input ref={fileRef} type="file"
+                    accept=".csv,.xlsx,.xls,.ods,.tsv,.txt"
+                    className="hidden"
+                    onChange={e => { const f = e.target.files?.[0]; if (f) handleUpload(f); e.target.value = ''; }} />
+                </>
+              )}
             </div>
           </div>
 
@@ -1133,8 +1144,17 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
           ) : files.length === 0 ? (
             <div className="text-center py-10 text-muted-foreground">
               <FolderOpen size={32} className="mx-auto mb-2 opacity-30" />
-              <p className="text-sm">Folder masih kosong</p>
-              <p className="text-xs mt-1">Upload file CSV atau Excel untuk mulai</p>
+              {folder.source_type === 'gdrive' ? (
+                <>
+                  <p className="text-sm">Tidak ada file di folder Google Drive</p>
+                  <p className="text-xs mt-1">Upload file CSV atau Excel langsung ke folder Drive yang dikonfigurasi</p>
+                </>
+              ) : (
+                <>
+                  <p className="text-sm">Folder masih kosong</p>
+                  <p className="text-xs mt-1">Upload file CSV atau Excel untuk mulai</p>
+                </>
+              )}
             </div>
           ) : (
             <div className="divide-y divide-border">
@@ -1158,11 +1178,13 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
                         {fmtBytes(f.size)} · {fmtDate(f.mtime)}
                       </p>
                     </div>
-                    <button onClick={() => handleDelete(f.name)}
-                      title="Hapus file"
-                      className="p-1.5 text-destructive/50 hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors opacity-0 group-hover:opacity-100">
-                      <Trash2 size={13} />
-                    </button>
+                    {folder.source_type !== 'gdrive' && (
+                      <button onClick={() => handleDelete(f.name)}
+                        title="Hapus file"
+                        className="p-1.5 text-destructive/50 hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors opacity-0 group-hover:opacity-100">
+                        <Trash2 size={13} />
+                      </button>
+                    )}
                   </div>
                 );
               })}
