@@ -4,12 +4,12 @@ import { useGetReport, useRunReport, useListReportRuns } from '@workspace/api-cl
 import {
   Play, ArrowLeft, Clock, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight,
   FileCode, RefreshCcw, Database, UserCheck, CalendarDays, CalendarRange,
-  SlidersHorizontal, X, AlignLeft,
+  SlidersHorizontal, X, AlignLeft, LayoutDashboard,
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { ExportButtons } from '../components/ExportButtons';
 import { AssignReportModal } from '../components/AssignReportModal';
-import { useAuth, canAssign } from '../context/AuthContext';
+import { useAuth, canAssign, canCreate } from '../context/AuthContext';
 import LaporanPemasukanBahanBaku from './LaporanPemasukanBahanBaku';
 
 const CUSTOM_LAPORAN_BB = '__laporan_pemasukan_bahan_baku';
@@ -165,6 +165,12 @@ export default function ReportViewer() {
                 <UserCheck size={13} /> Assign
               </button>
             )}
+            {user && canCreate(user.role) && (
+              <Link href={`/reports/${reportId}/layout`}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-border rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground">
+                <LayoutDashboard size={13} /> Layout
+              </Link>
+            )}
             {user && canAssign(user.role) && (
               <Link href={`/reports/${reportId}/edit`}
                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-border rounded-lg hover:bg-muted transition-colors text-muted-foreground hover:text-foreground">
@@ -249,32 +255,7 @@ export default function ReportViewer() {
                   <strong>Error:</strong> {results.error}
                 </div>
               ) : (
-                <div className="bg-card border border-border rounded-xl overflow-hidden shadow-sm">
-                  <div className="overflow-auto max-h-[calc(100vh-320px)]">
-                    <table className="w-full text-left text-xs whitespace-nowrap">
-                      <thead className="bg-muted sticky top-0 z-10">
-                        <tr>
-                          {results.columns.map((col: string) => (
-                            <th key={col} className="px-4 py-3 font-semibold text-muted-foreground border-b border-border">{col}</th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border">
-                        {results.rows.map((row: any, i: number) => (
-                          <tr key={i} className={i % 2 === 0 ? 'bg-background' : 'bg-muted/20'}>
-                            {results.columns.map((col: string) => (
-                              <td key={col} className="px-4 py-2.5 text-foreground font-mono">
-                                {row[col] === null || row[col] === undefined
-                                  ? <span className="text-muted-foreground italic">null</span>
-                                  : String(row[col])}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+                <LayoutTable results={results} layoutConfig={(report as any).layoutConfig} />
               )}
             </div>
           ) : (
@@ -331,6 +312,129 @@ export default function ReportViewer() {
       {showAssign && (
         <AssignReportModal reportId={reportId} reportName={report.name} onClose={() => setShowAssign(false)} />
       )}
+    </div>
+  );
+}
+
+// ── LayoutTable — renders results respecting layout_config ────────────────
+function fmtCell(value: any, format = 'text'): string {
+  if (value === null || value === undefined) return '';
+  if (format === 'number')   return isNaN(+value) ? String(value) : new Intl.NumberFormat('id-ID').format(+value);
+  if (format === 'decimal2') return isNaN(+value) ? String(value) : new Intl.NumberFormat('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(+value);
+  return String(value);
+}
+
+function LayoutHeaderEl({ el }: { el: any }) {
+  switch (el.type) {
+    case 'static-text':
+      return (
+        <div className={`${
+          el.size === 'sm' ? 'text-sm' : el.size === 'lg' ? 'text-xl' : el.size === 'xl' ? 'text-2xl' : 'text-base'
+        } ${el.bold ? 'font-bold' : 'font-medium'} text-foreground`}>
+          {el.text}
+        </div>
+      );
+    case 'logo':
+      return (
+        <div className={el.align === 'center' ? 'text-center' : el.align === 'right' ? 'text-right' : 'text-left'}>
+          {el.dataUrl
+            ? <img src={el.dataUrl} alt="logo" style={{ height: el.height ?? 60, display: 'inline-block' }} className="rounded" />
+            : null
+          }
+        </div>
+      );
+    case 'divider': return <hr className="border-border" />;
+    case 'spacer':  return <div style={{ height: el.height ?? 16 }} />;
+    case 'print-date':
+      return (
+        <p className="text-sm text-muted-foreground">
+          {el.label || 'Dicetak pada:'} {new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })}
+        </p>
+      );
+    default: return null;
+  }
+}
+
+function LayoutTable({ results, layoutConfig }: { results: any; layoutConfig: any }) {
+  const elements: any[] = layoutConfig?.elements ?? [];
+  const columnEls = elements.filter(e => e.type === 'column');
+  const headerEls = elements.filter(e => e.type !== 'column');
+
+  // Determine display columns. If layout has column elements, use them filtered to keys that
+  // exist in results. If the filter yields zero matches (stale config), fall back to all
+  // result columns so the table is never silently blank.
+  const matchedLayoutCols = columnEls.length > 0
+    ? columnEls
+        .filter((ce: any) => results.columns.includes(ce.columnKey))
+        .map((ce: any) => ({
+          key: ce.columnKey,
+          label: ce.label || ce.columnKey,
+          align: ce.align || 'left',
+          format: ce.format || 'text',
+          fromLayout: true,
+        }))
+    : [];
+  const displayCols = matchedLayoutCols.length > 0
+    ? matchedLayoutCols
+    : results.columns.map((col: string) => ({ key: col, label: col, align: 'left', format: 'text', fromLayout: false }));
+  const layoutActive = matchedLayoutCols.length > 0;
+  const staleLayout = columnEls.length > 0 && matchedLayoutCols.length === 0;
+
+  return (
+    <div className="space-y-3">
+      {/* Non-column elements above table */}
+      {headerEls.length > 0 && (
+        <div className="space-y-2 bg-card border border-border rounded-xl p-4 shadow-sm">
+          {headerEls.map((el: any, i: number) => <LayoutHeaderEl key={i} el={el} />)}
+        </div>
+      )}
+
+      {/* Data table */}
+      <div className="bg-card border border-border rounded-xl overflow-hidden shadow-sm">
+        <div className="overflow-auto max-h-[calc(100vh-320px)]">
+          <table className="w-full text-left text-xs whitespace-nowrap">
+            <thead className="bg-muted sticky top-0 z-10">
+              <tr>
+                {displayCols.map((col: any) => (
+                  <th key={col.key}
+                    className={`px-4 py-3 font-semibold text-muted-foreground border-b border-border ${
+                      col.align === 'center' ? 'text-center' : col.align === 'right' ? 'text-right' : 'text-left'
+                    }`}>
+                    {col.label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {results.rows.map((row: any, i: number) => (
+                <tr key={i} className={i % 2 === 0 ? 'bg-background' : 'bg-muted/20'}>
+                  {displayCols.map((col: any) => (
+                    <td key={col.key}
+                      className={`px-4 py-2.5 text-foreground font-mono ${
+                        col.align === 'center' ? 'text-center' : col.align === 'right' ? 'text-right' : 'text-left'
+                      }`}>
+                      {row[col.key] === null || row[col.key] === undefined
+                        ? <span className="text-muted-foreground italic">null</span>
+                        : fmtCell(row[col.key], col.format)
+                      }
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {staleLayout && (
+          <div className="px-4 py-2 bg-amber-50 border-t border-amber-200 text-[11px] text-amber-700 flex items-center gap-1.5">
+            ⚠️ Konfigurasi kolom di layout tidak cocok dengan hasil query. Menampilkan semua kolom. Perbarui layout di halaman Atur Layout.
+          </div>
+        )}
+        {layoutActive && (
+          <div className="px-4 py-1.5 bg-muted/20 border-t border-border text-[10px] text-muted-foreground">
+            Layout aktif · {displayCols.length} kolom ditampilkan
+          </div>
+        )}
+      </div>
     </div>
   );
 }

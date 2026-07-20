@@ -7,6 +7,7 @@ import Dashboard from './pages/Dashboard';
 import Reports from './pages/Reports';
 import ReportBuilder from './pages/ReportBuilder';
 import ReportViewer from './pages/ReportViewer';
+import ReportLayoutEditor from './pages/ReportLayoutEditor';
 import Login from './pages/Login';
 import ForgotPassword from './pages/ForgotPassword';
 import ResetPassword from './pages/ResetPassword';
@@ -49,7 +50,8 @@ function ProtectedRouter() {
         <Route path="/reports"           component={Reports} />
         <Route path="/reports/new"       component={ReportBuilder} />
         <Route path="/reports/:id/edit"  component={ReportBuilder} />
-        <Route path="/reports/:id/run"   component={ReportViewer} />
+        <Route path="/reports/:id/run"    component={ReportViewer} />
+        <Route path="/reports/:id/layout" component={ReportLayoutEditor} />
         <Route path="/users"             component={UserManagement} />
         <Route path="/roles"             component={RoleMaster} />
         <Route path="/db-admin"          component={DbAdmin} />

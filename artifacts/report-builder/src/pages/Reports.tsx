@@ -3,7 +3,7 @@ import { Link } from 'wouter';
 import { useListReports, useDeleteReport, getListReportsQueryKey, getGetReportsSummaryQueryKey } from '@workspace/api-client-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { format } from 'date-fns';
-import { Search, Plus, Play, Edit2, Trash2, FileText, Database } from 'lucide-react';
+import { Search, Plus, Play, Edit2, Trash2, FileText, Database, LayoutDashboard } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth, canCreate } from '../context/AuthContext';
 import { Pagination } from '../components/Pagination';
@@ -116,6 +116,10 @@ export default function Reports() {
                       </Link>
                       {user && canCreate(user.role) && (
                         <>
+                          <Link href={`/reports/${report.id}/layout`}
+                            className="p-2 text-foreground/70 hover:text-foreground hover:bg-muted rounded-md transition-colors" title="Atur Layout">
+                            <LayoutDashboard size={16} />
+                          </Link>
                           <Link href={`/reports/${report.id}/edit`}
                             className="p-2 text-foreground/70 hover:text-foreground hover:bg-muted rounded-md transition-colors" title="Edit">
                             <Edit2 size={16} />

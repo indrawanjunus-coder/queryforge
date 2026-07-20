@@ -198,6 +198,37 @@ router.post("/:id/run", requireAuth, async (req, res): Promise<void> => {
   res.json({ columns, rows, rowCount, executionMs, sql, error: null });
 });
 
+// Get layout config
+router.get("/:id/layout", requireAuth, async (req, res): Promise<void> => {
+  const id = parseInt(str(req.params.id), 10);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+
+  const result = await pool.query<{ layout_config: any }>(
+    `SELECT layout_config FROM reports WHERE id = $1`, [id]
+  );
+  if (!result.rows.length) { res.status(404).json({ error: "Report not found" }); return; }
+
+  // Same visibility check as GET /:id
+  const ids = await visibleReportIds(req.session.userId!, req.session.userRole!);
+  if (ids !== "all" && !ids.includes(id)) { res.status(403).json({ error: "Access denied" }); return; }
+
+  res.json({ layoutConfig: result.rows[0].layout_config });
+});
+
+// Save layout config
+router.put("/:id/layout", requireAuth, canManage, async (req, res): Promise<void> => {
+  const id = parseInt(str(req.params.id), 10);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+  const layoutConfig = req.body?.layoutConfig ?? null;
+  const result = await pool.query(
+    `UPDATE reports SET layout_config = $1, updated_at = NOW() WHERE id = $2 RETURNING id`,
+    [layoutConfig !== null ? JSON.stringify(layoutConfig) : null, id]
+  );
+  if (!result.rowCount) { res.status(404).json({ error: "Report not found" }); return; }
+  await logActivity({ req, action: "UPDATE_REPORT_LAYOUT", category: "report", entityType: "report", entityId: id, details: { hasLayout: !!layoutConfig } });
+  res.json({ ok: true });
+});
+
 // List runs
 router.get("/:id/runs", requireAuth, async (req, res): Promise<void> => {
   const parsed = ListReportRunsParams.safeParse({ id: parseInt(str(req.params.id), 10) });

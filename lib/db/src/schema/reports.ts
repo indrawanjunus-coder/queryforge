@@ -15,6 +15,7 @@ export const reportsTable = pgTable("reports", {
   sortBy: text("sort_by"),
   sortDir: text("sort_dir"),
   limitRows: integer("limit_rows"),
+  layoutConfig: jsonb("layout_config").$type<ReportLayoutConfig | null>(),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -71,6 +72,36 @@ export interface ReportFilter {
 }
 
 export type ReportRuntimeFilterKind = "field" | "date-range" | "month-year";
+// ── Layout Config Types ──────────────────────────────────────────────────────
+export type LayoutElementType = 'column' | 'static-text' | 'logo' | 'divider' | 'spacer' | 'print-date';
+
+export interface LayoutColumnElement {
+  id: string; type: 'column';
+  columnKey: string; label?: string;
+  align?: 'left' | 'center' | 'right';
+  format?: 'text' | 'number' | 'decimal2';
+  width?: number;
+}
+export interface LayoutStaticTextElement {
+  id: string; type: 'static-text';
+  text: string; bold?: boolean;
+  size?: 'sm' | 'base' | 'lg' | 'xl';
+}
+export interface LayoutLogoElement {
+  id: string; type: 'logo';
+  dataUrl?: string; height?: number;
+  align?: 'left' | 'center' | 'right';
+}
+export interface LayoutDividerElement  { id: string; type: 'divider'; }
+export interface LayoutSpacerElement   { id: string; type: 'spacer'; height?: number; }
+export interface LayoutPrintDateElement { id: string; type: 'print-date'; label?: string; }
+
+export type LayoutElement =
+  | LayoutColumnElement | LayoutStaticTextElement | LayoutLogoElement
+  | LayoutDividerElement | LayoutSpacerElement | LayoutPrintDateElement;
+
+export interface ReportLayoutConfig { elements: LayoutElement[]; }
+
 export interface ReportRuntimeFilter {
   id: string;
   label: string;
