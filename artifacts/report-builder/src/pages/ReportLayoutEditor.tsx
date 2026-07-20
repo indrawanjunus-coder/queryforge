@@ -725,7 +725,7 @@ export default function ReportLayoutEditor() {
           colStyles[i] = { halign: c.align === 'right' ? 'right' : c.align === 'center' ? 'center' : 'left', cellWidth: contentW * ((c.width ?? 140) / totalPx) };
         });
         autoTable(doc, {
-          startY: y + 2, head, body, columnStyles, tableWidth: contentW,
+          startY: y + 2, head, body, columnStyles: colStyles, tableWidth: contentW,
           margin: { left: marginX, right: marginX },
           styles: { fontSize: 8, cellPadding: 1.8, overflow: 'ellipsize' },
           headStyles: { fillColor: [240, 240, 240], textColor: [30, 30, 30], fontStyle: 'bold', lineColor: [200, 200, 200], lineWidth: 0.2 },
