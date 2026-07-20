@@ -33,7 +33,7 @@ const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
 // Types
 // ─────────────────────────────────────────────────────────────────────────────
 type Orientation = 'portrait' | 'landscape';
-type ElType = 'column' | 'static-text' | 'logo' | 'divider' | 'spacer' | 'print-date' | 'table';
+type ElType = 'column' | 'static-text' | 'logo' | 'divider' | 'spacer' | 'print-date' | 'table' | 'table-static';
 type Align = 'left' | 'center' | 'right';
 type TextSize = 'sm' | 'base' | 'lg' | 'xl';
 type NumFmt = 'text' | 'number' | 'decimal2';
@@ -41,13 +41,20 @@ type NumFmt = 'text' | 'number' | 'decimal2';
 /** All non-column elements carry a free position on the A4 canvas */
 interface Pos { x: number; y: number; w: number; }
 
-interface ColumnEl    { id: string; type: 'column'; columnKey: string; label?: string; align?: Align; format?: NumFmt; width?: number; }
-interface StaticTextEl extends Pos { id: string; type: 'static-text'; text: string; bold?: boolean; size?: TextSize; align?: Align; }
-interface LogoEl      extends Pos { id: string; type: 'logo'; dataUrl?: string; height?: number; align?: Align; }
-interface DividerEl   extends Pos { id: string; type: 'divider'; }
-interface SpacerEl    extends Pos { id: string; type: 'spacer'; height?: number; }
-interface PrintDateEl extends Pos { id: string; type: 'print-date'; label?: string; align?: Align; }
-type FreeEl = StaticTextEl | LogoEl | DividerEl | SpacerEl | PrintDateEl;
+interface ColumnEl      { id: string; type: 'column'; columnKey: string; label?: string; align?: Align; format?: NumFmt; width?: number; }
+interface StaticTextEl  extends Pos { id: string; type: 'static-text'; text: string; bold?: boolean; size?: TextSize; align?: Align; }
+interface LogoEl        extends Pos { id: string; type: 'logo'; dataUrl?: string; height?: number; align?: Align; }
+interface DividerEl     extends Pos { id: string; type: 'divider'; }
+interface SpacerEl      extends Pos { id: string; type: 'spacer'; height?: number; }
+interface PrintDateEl   extends Pos { id: string; type: 'print-date'; label?: string; align?: Align; }
+interface StaticTableEl extends Pos {
+  id: string; type: 'table-static';
+  rows: number; cols: number;
+  headers: string[];
+  cells: Record<string, string>; // key = `${rowIdx}-${colIdx}`
+  showHeader: boolean;
+}
+type FreeEl = StaticTextEl | LogoEl | DividerEl | SpacerEl | PrintDateEl | StaticTableEl;
 type LayoutEl = ColumnEl | FreeEl;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -88,11 +95,13 @@ function makeDefault(type: Exclude<ElType, 'column'>, x: number, y: number, page
   const id = genId();
   const w = defaultElW(type, page);
   switch (type) {
-    case 'static-text': return { id, type, text: 'Judul Laporan', bold: true, size: 'xl', align: 'left', x, y, w };
-    case 'logo':        return { id, type, height: 56, align: 'left', x, y, w: 160 };
-    case 'divider':     return { id, type, x, y, w };
-    case 'spacer':      return { id, type, height: 20, x, y, w };
-    case 'print-date':  return { id, type, label: 'Dicetak pada:', align: 'left', x, y, w };
+    case 'static-text':  return { id, type, text: 'Judul Laporan', bold: true, size: 'xl', align: 'left', x, y, w };
+    case 'logo':         return { id, type, height: 56, align: 'left', x, y, w: 160 };
+    case 'divider':      return { id, type, x, y, w };
+    case 'spacer':       return { id, type, height: 20, x, y, w };
+    case 'print-date':   return { id, type, label: 'Dicetak pada:', align: 'left', x, y, w };
+    case 'table-static': return { id, type, rows: 3, cols: 3, headers: ['Kolom 1', 'Kolom 2', 'Kolom 3'], cells: {}, showHeader: true, x, y, w };
+    default: return { id, type: 'static-text', text: '', bold: false, size: 'base', align: 'left', x, y, w };
   }
 }
 
@@ -137,8 +146,9 @@ function parsePalId(id: string): { elType: ElType; columnKey?: string; label: st
     const columnKey = rest.slice(4);
     return { elType: 'column', columnKey, label: columnKey };
   }
-  if (rest === 'table') return { elType: 'table', label: 'Tabel Data' };
-  const elType = rest as Exclude<ElType, 'column' | 'table'>;
+  if (rest === 'table')        return { elType: 'table',        label: 'Tabel Data' };
+  if (rest === 'table-static') return { elType: 'table-static', label: 'Tabel Statis' };
+  const elType = rest as Exclude<ElType, 'column' | 'table' | 'table-static'>;
   return { elType, label: PAL_LABELS[elType] ?? elType };
 }
 
@@ -172,6 +182,35 @@ function ElView({ el }: { el: FreeEl }) {
     case 'print-date': {
       const al = el.align === 'center' ? 'text-center' : el.align === 'right' ? 'text-right' : 'text-left';
       return <p className={`text-xs text-gray-500 ${al}`}>{el.label || 'Dicetak pada:'} {new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })}</p>;
+    }
+    case 'table-static': {
+      const { rows, cols, headers, cells, showHeader } = el;
+      return (
+        <table className="border-collapse w-full" style={{ tableLayout: 'fixed', fontSize: 11 }}>
+          {showHeader && (
+            <thead>
+              <tr>
+                {Array.from({ length: cols }, (_, ci) => (
+                  <th key={ci} className="border border-gray-300 bg-gray-100 px-2 py-1 text-left font-semibold text-gray-700 text-[10px] truncate">
+                    {headers[ci] || `Kolom ${ci + 1}`}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+          )}
+          <tbody>
+            {Array.from({ length: rows }, (_, ri) => (
+              <tr key={ri} className={ri % 2 ? 'bg-gray-50' : 'bg-white'}>
+                {Array.from({ length: cols }, (_, ci) => (
+                  <td key={ci} className="border border-gray-200 px-2 py-1 text-gray-700 text-[10px] truncate">
+                    {cells[`${ri}-${ci}`] || ''}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      );
     }
     default: return null;
   }
@@ -329,8 +368,8 @@ function ColTh({ col, canEdit, onSelect, onDelete, onUpdate, zoomRef }: {
 // ─────────────────────────────────────────────────────────────────────────────
 // TableBlock — moveable table with columns; pointer-drag to reposition
 // ─────────────────────────────────────────────────────────────────────────────
-function TableBlock({ columns, tx, ty, selected, canEdit, zoomRef, onSelect, onSelectCol, onMove, onUpdateCol, onDeleteCol }: {
-  columns: ColumnEl[]; tx: number; ty: number; selected: boolean; canEdit: boolean;
+function TableBlock({ columns, tx, ty, selected, canEdit, showHeader, zoomRef, onSelect, onSelectCol, onMove, onUpdateCol, onDeleteCol }: {
+  columns: ColumnEl[]; tx: number; ty: number; selected: boolean; canEdit: boolean; showHeader: boolean;
   zoomRef: React.MutableRefObject<number>;
   onSelect: () => void; onSelectCol: (id: string) => void;
   onMove: (x: number, y: number) => void;
@@ -370,18 +409,20 @@ function TableBlock({ columns, tx, ty, selected, canEdit, zoomRef, onSelect, onS
 
       <table className="border-collapse text-sm" style={{ tableLayout: 'fixed', width: totalW }}>
         <colgroup>{columns.map(c => <col key={c.id} style={{ width: c.width ?? 140 }} />)}</colgroup>
-        <thead>
-          <tr>
-            {columns.map(col => (
-              <ColTh key={col.id} col={col} canEdit={canEdit}
-                onSelect={() => onSelectCol(col.id)}
-                onDelete={() => onDeleteCol(col.id)}
-                onUpdate={onUpdateCol}
-                zoomRef={zoomRef}
-              />
-            ))}
-          </tr>
-        </thead>
+        {showHeader && (
+          <thead>
+            <tr>
+              {columns.map(col => (
+                <ColTh key={col.id} col={col} canEdit={canEdit}
+                  onSelect={() => onSelectCol(col.id)}
+                  onDelete={() => onDeleteCol(col.id)}
+                  onUpdate={onUpdateCol}
+                  zoomRef={zoomRef}
+                />
+              ))}
+            </tr>
+          </thead>
+        )}
         <tbody>
           {[0,1,2,3].map(ri => (
             <tr key={ri} className={ri % 2 === 1 ? 'bg-gray-50' : 'bg-white'}>
@@ -426,12 +467,13 @@ function PaletteItem({ dragId, label, sub, icon, color = 'text-foreground' }: {
 // ─────────────────────────────────────────────────────────────────────────────
 // Properties panel (right column)
 // ─────────────────────────────────────────────────────────────────────────────
-function PropertiesPanel({ el, isTable, cols, tableX, tableY, onUpdate, onUpdateTable, onDelete, onClose }: {
+function PropertiesPanel({ el, isTable, cols, tableX, tableY, showTableHeader, onUpdate, onUpdateTable, onToggleTableHeader, onDelete, onClose }: {
   el: LayoutEl | null; isTable: boolean;
   cols: { key: string; label: string }[];
-  tableX: number; tableY: number;
+  tableX: number; tableY: number; showTableHeader: boolean;
   onUpdate: (p: any) => void;
   onUpdateTable: (x: number, y: number) => void;
+  onToggleTableHeader: () => void;
   onDelete: () => void; onClose: () => void;
 }) {
   const L = ({ c }: { c: string }) => <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-1">{c}</label>;
@@ -448,9 +490,10 @@ function PropertiesPanel({ el, isTable, cols, tableX, tableY, onUpdate, onUpdate
     </div>
   );
 
-  const title = isTable ? 'Tabel' : el?.type === 'static-text' ? 'Teks' : el?.type === 'logo' ? 'Logo'
+  const title = isTable ? 'Tabel Data' : el?.type === 'static-text' ? 'Teks' : el?.type === 'logo' ? 'Logo'
     : el?.type === 'divider' ? 'Garis' : el?.type === 'spacer' ? 'Spacer'
-    : el?.type === 'print-date' ? 'Tgl. Cetak' : el?.type === 'column' ? 'Kolom' : 'Elemen';
+    : el?.type === 'print-date' ? 'Tgl. Cetak' : el?.type === 'column' ? 'Kolom'
+    : el?.type === 'table-static' ? 'Tabel Statis' : 'Elemen';
 
   return (
     <div className="flex flex-col h-full">
@@ -464,12 +507,18 @@ function PropertiesPanel({ el, isTable, cols, tableX, tableY, onUpdate, onUpdate
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4 text-sm">
 
-        {/* ── Table position ── */}
+        {/* ── Data table position + header toggle ── */}
         {isTable && <>
           <div className="text-[10px] font-semibold text-muted-foreground">Posisi pada kanvas (px)</div>
           <div className="grid grid-cols-2 gap-2">
             <div><L c="X" /><Inp type="number" min={0} value={Math.round(tableX)} onChange={e => onUpdateTable(parseInt(e.target.value)||0, tableY)} /></div>
             <div><L c="Y" /><Inp type="number" min={0} value={Math.round(tableY)} onChange={e => onUpdateTable(tableX, parseInt(e.target.value)||0)} /></div>
+          </div>
+          <div className="flex items-center justify-between">
+            <L c="Tampilkan Header" />
+            <button onClick={onToggleTableHeader} className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${showTableHeader ? 'bg-primary' : 'bg-gray-200'}`}>
+              <span className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${showTableHeader ? 'translate-x-[18px]' : 'translate-x-[2px]'}`} />
+            </button>
           </div>
         </>}
 
@@ -564,6 +613,54 @@ function PropertiesPanel({ el, isTable, cols, tableX, tableY, onUpdate, onUpdate
           <div><L c="Rata" /><AlignBtns v={el.align} onChange={v => onUpdate({align:v})} /></div>
         </>}
 
+        {/* ── Static table ── */}
+        {el?.type === 'table-static' && (() => {
+          const tbl = el as StaticTableEl;
+          return <>
+            <div className="grid grid-cols-2 gap-2">
+              <div><L c="Baris" /><Inp type="number" min={1} max={30} value={tbl.rows} onChange={e => {
+                const rows = Math.max(1, parseInt(e.target.value)||1);
+                onUpdate({ rows });
+              }} /></div>
+              <div><L c="Kolom" /><Inp type="number" min={1} max={10} value={tbl.cols} onChange={e => {
+                const cols = Math.max(1, parseInt(e.target.value)||1);
+                const headers = Array.from({ length: cols }, (_, i) => tbl.headers[i] ?? `Kolom ${i+1}`);
+                onUpdate({ cols, headers });
+              }} /></div>
+            </div>
+            <div className="flex items-center justify-between">
+              <L c="Tampilkan Header" />
+              <button onClick={() => onUpdate({ showHeader: !tbl.showHeader })}
+                className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${tbl.showHeader ? 'bg-primary' : 'bg-gray-200'}`}>
+                <span className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${tbl.showHeader ? 'translate-x-[18px]' : 'translate-x-[2px]'}`} />
+              </button>
+            </div>
+            {tbl.showHeader && <>
+              <hr className="border-border" />
+              <div className="text-[10px] font-semibold text-muted-foreground">Teks Header Kolom</div>
+              {Array.from({ length: tbl.cols }, (_, ci) => (
+                <div key={ci}><L c={`Header ${ci+1}`} /><Inp value={tbl.headers[ci]??''} onChange={e => {
+                  const headers = [...tbl.headers]; headers[ci] = e.target.value; onUpdate({ headers });
+                }} /></div>
+              ))}
+            </>}
+            <hr className="border-border" />
+            <div className="text-[10px] font-semibold text-muted-foreground">Isi Sel</div>
+            <div className="space-y-2">
+              {Array.from({ length: tbl.rows }, (_, ri) => (
+                <div key={ri} className="space-y-1">
+                  <p className="text-[9px] text-muted-foreground font-semibold">Baris {ri+1}</p>
+                  {Array.from({ length: tbl.cols }, (_, ci) => (
+                    <Inp key={ci} placeholder={`Baris ${ri+1}, Kolom ${ci+1}`}
+                      value={tbl.cells[`${ri}-${ci}`]??''}
+                      onChange={e => { const cells = { ...tbl.cells }; cells[`${ri}-${ci}`] = e.target.value; onUpdate({ cells }); }} />
+                  ))}
+                </div>
+              ))}
+            </div>
+          </>;
+        })()}
+
         {/* Delete */}
         {(el || isTable) && (
           <div className="pt-2 border-t border-border">
@@ -597,7 +694,8 @@ export default function ReportLayoutEditor() {
   const [orientation, setOrientation] = useState<Orientation>('portrait');
   const [tableX, setTableX]           = useState(80);
   const [tableY, setTableY]           = useState(400);
-  const [showTable, setShowTable]     = useState(false);
+  const [showTable, setShowTable]         = useState(false);
+  const [showTableHeader, setShowTableHeader] = useState(true);
   const [zoom, setZoom]               = useState(80);
   const zoomRef = useRef(80);
   useEffect(() => { zoomRef.current = zoom; }, [zoom]);
@@ -636,6 +734,7 @@ export default function ReportLayoutEditor() {
         // showTable: explicit flag, or infer from existing columns in legacy layouts
         if (typeof cfg?.showTable === 'boolean') setShowTable(cfg.showTable);
         else if (Array.isArray(cfg?.elements) && cfg.elements.some((e: any) => e.type === 'column')) setShowTable(true);
+        if (typeof cfg?.showTableHeader === 'boolean') setShowTableHeader(cfg.showTableHeader);
         setLoaded(true);
       })
       .catch(() => setLoaded(true));
@@ -658,7 +757,7 @@ export default function ReportLayoutEditor() {
       const r = await fetch(`${BASE}/api/reports/${reportId}/layout`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ layoutConfig: { elements, orientation, tableX, tableY, showTable } }),
+        body: JSON.stringify({ layoutConfig: { elements, orientation, tableX, tableY, showTable, showTableHeader } }),
       });
       if (!r.ok) throw new Error();
       toast.success('Layout berhasil disimpan');
@@ -711,12 +810,29 @@ export default function ReportLayoutEditor() {
           const ax = el.align === 'right' ? pageW - marginX : el.align === 'center' ? pageW / 2 : marginX;
           doc.text(ds, ax, y, { align: (el.align === 'center' ? 'center' : el.align === 'right' ? 'right' : 'left') as any });
           doc.setTextColor(0, 0, 0); y += 7;
+        } else if (el.type === 'table-static') {
+          const tbl = el as StaticTableEl;
+          const head = tbl.showHeader ? [Array.from({ length: tbl.cols }, (_, ci) => tbl.headers[ci] || `Kolom ${ci+1}`)] : undefined;
+          const body = Array.from({ length: tbl.rows }, (_, ri) =>
+            Array.from({ length: tbl.cols }, (_, ci) => tbl.cells[`${ri}-${ci}`] || '')
+          );
+          const cellW = contentW / tbl.cols;
+          const stColStyles: Record<number, any> = {};
+          Array.from({ length: tbl.cols }, (_, ci) => { stColStyles[ci] = { cellWidth: cellW }; });
+          autoTable(doc, {
+            startY: y + 2, head, body, columnStyles: stColStyles, tableWidth: contentW,
+            margin: { left: marginX, right: marginX },
+            styles: { fontSize: 8, cellPadding: 1.8, overflow: 'ellipsize' },
+            headStyles: { fillColor: [240, 240, 240], textColor: [30, 30, 30], fontStyle: 'bold', lineColor: [200, 200, 200], lineWidth: 0.2 },
+            bodyStyles: { textColor: [40, 40, 40], lineColor: [220, 220, 220], lineWidth: 0.1 },
+          });
+          y = (doc as any).lastAutoTable.finalY + 5;
         }
       }
 
       if (showTable && columnEls.length > 0) {
         const rows = (data.rows ?? []) as Record<string, any>[];
-        const head = [columnEls.map(c => c.label || c.columnKey || '')];
+        const head = showTableHeader ? [columnEls.map(c => c.label || c.columnKey || '')] : undefined;
         const body = rows.map(row => columnEls.map(c => {
           const v = row[c.columnKey];
           if (v == null) return '';
@@ -781,6 +897,13 @@ export default function ReportLayoutEditor() {
       return;
     }
 
+    if (parsed.elType === 'table-static') {
+      const newEl = makeDefault('table-static', x, y, page);
+      setElements(prev => [...prev, newEl]);
+      setSelectedId(newEl.id);
+      return;
+    }
+
     if (parsed.columnKey) {
       const newCol: ColumnEl = { id: genId(), type: 'column', columnKey: parsed.columnKey, label: '', align: 'left', format: 'text', width: 140 };
       setElements(prev => [...prev, newCol]);
@@ -788,7 +911,7 @@ export default function ReportLayoutEditor() {
       // If table not yet visible, show it at drop location
       if (!showTable) { setTableX(x); setTableY(y); setShowTable(true); }
     } else {
-      const newEl = makeDefault(parsed.elType as Exclude<ElType, 'column' | 'table'>, x, y, page);
+      const newEl = makeDefault(parsed.elType as Exclude<ElType, 'column' | 'table' | 'table-static'>, x, y, page);
       setElements(prev => [...prev, newEl]);
       setSelectedId(newEl.id);
     }
@@ -857,10 +980,14 @@ export default function ReportLayoutEditor() {
               <p className="text-[9px] font-bold text-muted-foreground uppercase tracking-widest mb-2 px-1">Elemen Bebas</p>
               <p className="text-[9px] text-muted-foreground px-1 mb-2">Seret & taruh di mana saja ↗</p>
               <div className="space-y-0.5">
-                {/* Table data — special drag item */}
+                {/* Table items */}
                 {canEdit
                   ? <PaletteItem dragId="pal-table" label="Tabel Data" sub="Data dari query" icon={<Table2 size={13}/>} color="text-primary" />
                   : <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground opacity-50"><Table2 size={13}/> Tabel Data</div>
+                }
+                {canEdit
+                  ? <PaletteItem dragId="pal-table-static" label="Tabel Statis" sub="Isi manual / layout" icon={<Table2 size={13}/>} />
+                  : <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground opacity-50"><Table2 size={13}/> Tabel Statis</div>
                 }
                 {[
                   { type: 'static-text' as const, label: 'Teks Statis',  sub: 'Judul / keterangan',   icon: <Type size={13}/> },
@@ -944,7 +1071,7 @@ export default function ReportLayoutEditor() {
                 {showTable && (
                   <TableBlock
                     columns={columnEls} tx={tableX} ty={tableY}
-                    selected={isTableSel} canEdit={canEdit} zoomRef={zoomRef}
+                    selected={isTableSel} canEdit={canEdit} showHeader={showTableHeader} zoomRef={zoomRef}
                     onSelect={() => setSelectedId('__table__')}
                     onSelectCol={id => setSelectedId(id)}
                     onMove={(x, y) => { setTableX(x); setTableY(y); }}
@@ -973,9 +1100,10 @@ export default function ReportLayoutEditor() {
             <aside className="w-[255px] bg-card border-l border-border flex flex-col shrink-0 overflow-hidden">
               <PropertiesPanel
                 el={selectedEl} isTable={isTableSel}
-                cols={cols} tableX={tableX} tableY={tableY}
+                cols={cols} tableX={tableX} tableY={tableY} showTableHeader={showTableHeader}
                 onUpdate={patch => selectedEl && updateEl(selectedEl.id, patch)}
                 onUpdateTable={(x, y) => { setTableX(x); setTableY(y); }}
+                onToggleTableHeader={() => setShowTableHeader(h => !h)}
                 onDelete={() => {
                   if (isTableSel) {
                     setElements(p => p.filter(e => e.type !== 'column'));
