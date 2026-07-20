@@ -14,6 +14,8 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useRoute, Link } from 'wouter';
 import { useGetReport } from '@workspace/api-client-react';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import {
   ArrowLeft, Type, Image as ImageIcon, Minus, Calendar, Columns,
   GripVertical, Trash2, Save, Printer, RefreshCcw, X,
@@ -108,50 +110,6 @@ function sampleVal(fmt?: NumFmt) {
 // ─────────────────────────────────────────────────────────────────────────────
 // Print HTML builder
 // ─────────────────────────────────────────────────────────────────────────────
-function buildPrint(
-  elements: LayoutEl[],
-  data: { columns: string[]; rows: any[] },
-  reportName: string,
-  orientation: Orientation,
-): string {
-  const headerEls = elements.filter(e => e.type !== 'column');
-  const colEls = elements.filter(e => e.type === 'column') as ColumnEl[];
-  const cols = colEls.length > 0
-    ? colEls.filter(c => data.columns.includes(c.columnKey))
-    : data.columns.map(c => ({ columnKey: c, label: c, align: 'left' as Align, format: 'text' as NumFmt }));
-
-  const h = headerEls.map(el => {
-    switch (el.type) {
-      case 'static-text': {
-        const sz = el.size === 'xl' ? '20pt' : el.size === 'lg' ? '15pt' : el.size === 'sm' ? '9pt' : '11pt';
-        const al = el.align || 'left';
-        return `<div style="font-size:${sz};font-weight:${el.bold?'bold':'normal'};text-align:${al};margin-bottom:5px;line-height:1.3">${el.text||''}</div>`;
-      }
-      case 'logo': return el.dataUrl ? `<div style="text-align:${el.align||'left'};margin-bottom:8px"><img src="${el.dataUrl}" style="height:${el.height||56}px;max-width:100%"></div>` : '';
-      case 'divider': return `<hr style="border:none;border-top:1px solid #bbb;margin:7px 0">`;
-      case 'spacer':  return `<div style="height:${el.height||12}px"></div>`;
-      case 'print-date': return `<div style="font-size:9pt;color:#555;text-align:${el.align||'left'};margin-bottom:5px">${el.label||'Dicetak pada:'} ${new Date().toLocaleDateString('id-ID',{day:'2-digit',month:'long',year:'numeric'})}</div>`;
-      default: return '';
-    }
-  }).join('');
-
-  const t = cols.length > 0 ? `
-<table style="width:100%;border-collapse:collapse;margin-top:10px;font-size:10pt">
-  <thead>
-    <tr style="border-bottom:2px solid #333;background:#f4f4f4">
-      ${cols.map(c=>`<th style="padding:6px 8px;text-align:${c.align||'left'};font-size:8.5pt;font-weight:700;text-transform:uppercase;letter-spacing:0.4px;white-space:nowrap">${c.label||c.columnKey}</th>`).join('')}
-    </tr>
-  </thead>
-  <tbody>
-    ${data.rows.map((row,i)=>`<tr style="${i%2===1?'background:#f9f9f9':''}">${cols.map(c=>`<td style="padding:5px 8px;border-bottom:1px solid #e8e8e8;text-align:${c.align||'left'}">${fmtV(row[c.columnKey],c.format)}</td>`).join('')}</tr>`).join('')}
-  </tbody>
-</table>` : '';
-
-  const size = orientation === 'landscape' ? 'A4 landscape' : 'A4';
-  return `<!DOCTYPE html><html lang="id"><head><meta charset="UTF-8"><title>${reportName}</title>
-<style>@page{size:${size};margin:18mm 22mm}*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;font-size:11pt;color:#1a1a1a;margin:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}img{max-width:100%}</style>
-</head><body>${h}${t}</body></html>`;
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // WYSIWYG element renderer (on the A4 canvas)
@@ -565,7 +523,12 @@ export default function ReportLayoutEditor() {
     if (!reportId || loaded) return;
     fetch(`${BASE}/api/reports/${reportId}/layout`, { credentials: 'include' })
       .then(r => r.json())
-      .then(d => { if (Array.isArray(d.layoutConfig?.elements)) setElements(d.layoutConfig.elements); setLoaded(true); })
+      .then(d => {
+        const cfg = d.layoutConfig;
+        if (Array.isArray(cfg?.elements)) setElements(cfg.elements);
+        if (cfg?.orientation === 'landscape' || cfg?.orientation === 'portrait') setOrientation(cfg.orientation);
+        setLoaded(true);
+      })
       .catch(() => setLoaded(true));
   }, [reportId, loaded]);
 
@@ -665,7 +628,7 @@ export default function ReportLayoutEditor() {
       const r = await fetch(`${BASE}/api/reports/${reportId}/layout`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ layoutConfig: { elements } }),
+        body: JSON.stringify({ layoutConfig: { elements, orientation } }),
       });
       if (!r.ok) throw new Error();
       toast.success('Layout berhasil disimpan');
@@ -673,7 +636,7 @@ export default function ReportLayoutEditor() {
     finally { setIsSaving(false); }
   };
 
-  // ── Print ──
+  // ── Generate & download PDF directly (no preview window) ──
   const handlePrint = async () => {
     setIsPrinting(true);
     try {
@@ -683,13 +646,103 @@ export default function ReportLayoutEditor() {
       });
       const data = await r.json();
       if (data.error) { toast.error('Query error: ' + data.error); return; }
-      const html = buildPrint(elements, data, report?.name ?? 'Laporan', orientation);
-      const win = window.open('', '_blank');
-      if (!win) { toast.error('Popup diblokir. Izinkan popup untuk halaman ini.'); return; }
-      win.document.open(); win.document.write(html); win.document.close();
-      win.addEventListener('load', () => setTimeout(() => win.print(), 300));
-    } catch { toast.error('Gagal membuka print'); }
-    finally { setIsPrinting(false); }
+
+      const isLand = orientation === 'landscape';
+      const doc = new jsPDF({ orientation: isLand ? 'l' : 'p', unit: 'mm', format: 'a4' });
+      const pageW  = doc.internal.pageSize.getWidth();
+      const marginX = 22;
+      const contentW = pageW - marginX * 2;
+      let y = marginX;
+
+      // ── Header elements ──
+      for (const el of headerEls) {
+        if (el.type === 'static-text') {
+          const fs = el.size === 'xl' ? 18 : el.size === 'lg' ? 14 : el.size === 'sm' ? 8 : 11;
+          doc.setFontSize(fs);
+          doc.setFont('helvetica', el.bold ? 'bold' : 'normal');
+          doc.setTextColor(26, 26, 26);
+          const ax = el.align === 'right' ? pageW - marginX : el.align === 'center' ? pageW / 2 : marginX;
+          const jAlign = (el.align === 'center' ? 'center' : el.align === 'right' ? 'right' : 'left') as any;
+          doc.text(el.text || '', ax, y, { align: jAlign, maxWidth: contentW });
+          y += fs * 0.38 + 3;
+
+        } else if (el.type === 'logo' && el.dataUrl) {
+          const hMM = Math.min((el.height ?? 56) * 0.2646, 28);
+          const wMM = hMM * 3;
+          const ix = el.align === 'right' ? pageW - marginX - wMM : el.align === 'center' ? (pageW - wMM) / 2 : marginX;
+          const fmt = el.dataUrl.includes('image/jpeg') ? 'JPEG' : 'PNG';
+          try { doc.addImage(el.dataUrl, fmt, ix, y, wMM, hMM); } catch { /* skip bad image */ }
+          y += hMM + 3;
+
+        } else if (el.type === 'divider') {
+          doc.setDrawColor(180, 180, 180);
+          doc.setLineWidth(0.3);
+          doc.line(marginX, y, pageW - marginX, y);
+          y += 5;
+
+        } else if (el.type === 'spacer') {
+          y += Math.max((el.height ?? 12) * 0.2646, 2);
+
+        } else if (el.type === 'print-date') {
+          doc.setFontSize(8);
+          doc.setFont('helvetica', 'normal');
+          doc.setTextColor(100, 100, 100);
+          const ds = `${el.label || 'Dicetak pada:'} ${new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })}`;
+          const ax = el.align === 'right' ? pageW - marginX : el.align === 'center' ? pageW / 2 : marginX;
+          const jAlign = (el.align === 'center' ? 'center' : el.align === 'right' ? 'right' : 'left') as any;
+          doc.text(ds, ax, y, { align: jAlign });
+          doc.setTextColor(0, 0, 0);
+          y += 7;
+        }
+      }
+
+      // ── Table ──
+      if (columnEls.length > 0) {
+        const rows = (data.rows ?? []) as Record<string, any>[];
+        const head = [columnEls.map(c => c.label || c.columnKey || '')];
+        const body = rows.map(row =>
+          columnEls.map(c => {
+            const v = row[c.columnKey];
+            if (v == null) return '';
+            if (c.format === 'number')   return Number(v).toLocaleString('id-ID', { maximumFractionDigits: 0 });
+            if (c.format === 'decimal2') return Number(v).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            return String(v);
+          })
+        );
+
+        // Scale column widths proportionally to fit content area
+        const totalPx = columnEls.reduce((s, c) => s + (c.width ?? 140), 0);
+        const colStyles: Record<number, any> = {};
+        columnEls.forEach((c, i) => {
+          colStyles[i] = {
+            halign: c.align === 'right' ? 'right' : c.align === 'center' ? 'center' : 'left',
+            cellWidth: contentW * ((c.width ?? 140) / totalPx),
+          };
+        });
+
+        autoTable(doc, {
+          startY: y + 2,
+          head,
+          body,
+          columnStyles: colStyles,
+          tableWidth: contentW,
+          margin: { left: marginX, right: marginX },
+          styles: { fontSize: 8, cellPadding: 1.8, overflow: 'ellipsize' },
+          headStyles: { fillColor: [240, 240, 240], textColor: [30, 30, 30], fontStyle: 'bold', lineColor: [200, 200, 200], lineWidth: 0.2 },
+          bodyStyles: { textColor: [40, 40, 40] },
+          alternateRowStyles: { fillColor: [249, 249, 249] },
+        });
+      }
+
+      const safeName = (report?.name ?? 'laporan').replace(/[^\w\-]/g, '_');
+      doc.save(`${safeName}.pdf`);
+      toast.success('PDF berhasil diunduh');
+    } catch (err) {
+      console.error(err);
+      toast.error('Gagal membuat PDF');
+    } finally {
+      setIsPrinting(false);
+    }
   };
 
   // ── Loading ──
