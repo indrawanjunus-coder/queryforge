@@ -1,14 +1,11 @@
 /**
- * ReportLayoutEditor — True Drag-and-Drop WYSIWYG report layout editor
+ * ReportLayoutEditor — Free-form WYSIWYG report layout editor
  *
- * Architecture:
- *  - ONE DndContext encompasses palette items + canvas elements
- *  - Left palette: useDraggable per item → drag onto canvas to add
- *  - Canvas: two SortableContexts (header zone vertical, table zone horizontal)
- *  - Dropping palette item over canvas element → insert before it
- *  - Dropping palette item on empty zone → append to zone
- *  - Orientation toggle: Portrait A4 (default) / Landscape A4
- *  - Print: generates proper print HTML + window.print()
+ * - Every element has x, y, w and can be placed freely anywhere on the A4 canvas
+ * - Palette items drag via @dnd-kit; drop position = exact cursor position on paper
+ * - Canvas elements move via custom pointer drag — no snap, no magnetic
+ * - Table is a single moveable block; columns resize via right-edge drag
+ * - PDF: jspdf + jspdf-autotable direct download (no preview window)
  */
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
@@ -22,16 +19,11 @@ import {
   ArrowUpDown, Settings2, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import {
-  DndContext, DragOverlay, closestCenter,
+  DndContext, DragOverlay,
   PointerSensor, useSensor, useSensors,
-  useDroppable, useDraggable,
-  type DragStartEvent, type DragEndEvent, type DragOverEvent,
+  useDraggable,
+  type DragStartEvent, type DragEndEvent,
 } from '@dnd-kit/core';
-import {
-  SortableContext, verticalListSortingStrategy, horizontalListSortingStrategy,
-  useSortable, arrayMove,
-} from '@dnd-kit/sortable';
-import { CSS } from '@dnd-kit/utilities';
 import { toast } from 'sonner';
 import { useAuth, canCreate } from '../context/AuthContext';
 
@@ -46,20 +38,24 @@ type Align = 'left' | 'center' | 'right';
 type TextSize = 'sm' | 'base' | 'lg' | 'xl';
 type NumFmt = 'text' | 'number' | 'decimal2';
 
+/** All non-column elements carry a free position on the A4 canvas */
+interface Pos { x: number; y: number; w: number; }
+
 interface ColumnEl    { id: string; type: 'column'; columnKey: string; label?: string; align?: Align; format?: NumFmt; width?: number; }
-interface StaticTextEl{ id: string; type: 'static-text'; text: string; bold?: boolean; size?: TextSize; align?: Align; }
-interface LogoEl      { id: string; type: 'logo'; dataUrl?: string; height?: number; align?: Align; }
-interface DividerEl   { id: string; type: 'divider'; }
-interface SpacerEl    { id: string; type: 'spacer'; height?: number; }
-interface PrintDateEl { id: string; type: 'print-date'; label?: string; align?: Align; }
-type LayoutEl = ColumnEl | StaticTextEl | LogoEl | DividerEl | SpacerEl | PrintDateEl;
+interface StaticTextEl extends Pos { id: string; type: 'static-text'; text: string; bold?: boolean; size?: TextSize; align?: Align; }
+interface LogoEl      extends Pos { id: string; type: 'logo'; dataUrl?: string; height?: number; align?: Align; }
+interface DividerEl   extends Pos { id: string; type: 'divider'; }
+interface SpacerEl    extends Pos { id: string; type: 'spacer'; height?: number; }
+interface PrintDateEl extends Pos { id: string; type: 'print-date'; label?: string; align?: Align; }
+type FreeEl = StaticTextEl | LogoEl | DividerEl | SpacerEl | PrintDateEl;
+type LayoutEl = ColumnEl | FreeEl;
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Page dimensions (px at 96dpi)
+// Page dimensions (px at 96 dpi)
 // ─────────────────────────────────────────────────────────────────────────────
-const A4: Record<Orientation, { w: number; h: number; px: string; py: string }> = {
-  portrait:  { w: 794,  h: 1123, px: '80px', py: '72px' },
-  landscape: { w: 1123, h: 794,  px: '72px', py: '60px' },
+const A4: Record<Orientation, { w: number; h: number; mx: number; my: number }> = {
+  portrait:  { w: 794,  h: 1123, mx: 80, my: 72 },
+  landscape: { w: 1123, h: 794,  mx: 72, my: 60 },
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -83,15 +79,37 @@ function availCols(report: any): { key: string; label: string }[] {
   return out;
 }
 
-function makeDefault(type: Exclude<ElType, 'column'>): LayoutEl {
+function defaultElW(type: ElType, page: typeof A4.portrait): number {
+  if (type === 'logo') return 160;
+  return page.w - 2 * page.mx;
+}
+
+function makeDefault(type: Exclude<ElType, 'column'>, x: number, y: number, page: typeof A4.portrait): FreeEl {
   const id = genId();
+  const w = defaultElW(type, page);
   switch (type) {
-    case 'static-text': return { id, type, text: 'Judul Laporan', bold: true, size: 'xl', align: 'left' };
-    case 'logo':        return { id, type, height: 56, align: 'left' };
-    case 'divider':     return { id, type };
-    case 'spacer':      return { id, type, height: 12 };
-    case 'print-date':  return { id, type, label: 'Dicetak pada:', align: 'left' };
+    case 'static-text': return { id, type, text: 'Judul Laporan', bold: true, size: 'xl', align: 'left', x, y, w };
+    case 'logo':        return { id, type, height: 56, align: 'left', x, y, w: 160 };
+    case 'divider':     return { id, type, x, y, w };
+    case 'spacer':      return { id, type, height: 20, x, y, w };
+    case 'print-date':  return { id, type, label: 'Dicetak pada:', align: 'left', x, y, w };
   }
+}
+
+/** Migrate old layouts (no x/y) to positioned free elements */
+function migrateEls(raw: any[], page: typeof A4.portrait): LayoutEl[] {
+  let nextY = page.my;
+  return raw.map((el: any) => {
+    if (el.type === 'column') return el as ColumnEl;
+    if (typeof el.x === 'number') return el as FreeEl;
+    const w = defaultElW(el.type, page);
+    const out = { ...el, x: page.mx, y: nextY, w };
+    const elH = el.type === 'logo' ? (el.height ?? 56)
+              : el.type === 'spacer' ? (el.height ?? 20)
+              : el.type === 'divider' ? 4 : 28;
+    nextY += elH + 12;
+    return out as FreeEl;
+  });
 }
 
 function fmtV(v: any, fmt = 'text'): string {
@@ -107,14 +125,26 @@ function sampleVal(fmt?: NumFmt) {
   return '—';
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Print HTML builder
-// ─────────────────────────────────────────────────────────────────────────────
+const PAL_LABELS: Record<string, string> = {
+  'static-text': 'Teks Statis', logo: 'Logo', divider: 'Garis',
+  spacer: 'Spacer', 'print-date': 'Tgl. Cetak',
+};
+
+function parsePalId(id: string): { elType: ElType; columnKey?: string; label: string } | null {
+  if (!id.startsWith('pal-')) return null;
+  const rest = id.slice(4);
+  if (rest.startsWith('col-')) {
+    const columnKey = rest.slice(4);
+    return { elType: 'column', columnKey, label: columnKey };
+  }
+  const elType = rest as Exclude<ElType, 'column'>;
+  return { elType, label: PAL_LABELS[elType] ?? elType };
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
-// WYSIWYG element renderer (on the A4 canvas)
+// ElView — renders the element content (position-agnostic)
 // ─────────────────────────────────────────────────────────────────────────────
-function ElView({ el }: { el: LayoutEl }) {
+function ElView({ el }: { el: FreeEl }) {
   switch (el.type) {
     case 'static-text': {
       const sz = el.size === 'xl' ? 'text-[22px]' : el.size === 'lg' ? 'text-[17px]' : el.size === 'sm' ? 'text-[11px]' : 'text-[13px]';
@@ -126,14 +156,18 @@ function ElView({ el }: { el: LayoutEl }) {
       return (
         <div className={al}>
           {el.dataUrl
-            ? <img src={el.dataUrl} style={{ height: el.height ?? 56, display: 'inline-block' }} alt="" />
-            : <div className="inline-flex items-center gap-2 border border-dashed border-gray-300 rounded px-3 py-2 text-gray-400 text-xs bg-gray-50"><ImageIcon size={14}/>Upload logo di panel kanan</div>
+            ? <img src={el.dataUrl} style={{ height: el.height ?? 56, display: 'inline-block', maxWidth: '100%' }} alt="" />
+            : <div className="inline-flex items-center gap-2 border border-dashed border-gray-300 rounded px-3 py-2 text-gray-400 text-xs bg-gray-50"><ImageIcon size={14}/>Upload logo →</div>
           }
         </div>
       );
     }
     case 'divider': return <hr className="border-gray-300 my-0" />;
-    case 'spacer':  return <div style={{ height: Math.max(el.height ?? 12, 12) }} className="relative"><span className="absolute inset-0 flex items-center justify-center text-[9px] text-blue-300 border border-dashed border-blue-100 rounded">jarak {el.height ?? 12}px</span></div>;
+    case 'spacer':  return (
+      <div style={{ height: Math.max(el.height ?? 20, 8) }} className="relative">
+        <span className="absolute inset-0 flex items-center justify-center text-[9px] text-blue-200 border border-dashed border-blue-100 rounded">jarak {el.height ?? 20}px</span>
+      </div>
+    );
     case 'print-date': {
       const al = el.align === 'center' ? 'text-center' : el.align === 'right' ? 'text-right' : 'text-left';
       return <p className={`text-xs text-gray-500 ${al}`}>{el.label || 'Dicetak pada:'} {new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })}</p>;
@@ -143,211 +177,262 @@ function ElView({ el }: { el: LayoutEl }) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Parse palette drag-id → element type + columnKey
-// IDs: pal-static-text | pal-logo | pal-divider | pal-spacer | pal-print-date | pal-col-{key}
+// Element right-edge width resize handle
 // ─────────────────────────────────────────────────────────────────────────────
-const PAL_LABELS: Record<string, string> = {
-  'static-text': 'Teks Statis', logo: 'Logo', divider: 'Garis',
-  spacer: 'Spacer', 'print-date': 'Tgl. Cetak',
-};
-function parsePalId(id: string): { elType: ElType; columnKey?: string; label: string } | null {
-  if (!id.startsWith('pal-')) return null;
-  const rest = id.slice(4);
-  if (rest.startsWith('col-')) {
-    const columnKey = rest.slice(4);
-    return { elType: 'column', columnKey, label: columnKey };
-  }
-  return { elType: rest as ElType, label: PAL_LABELS[rest] ?? rest };
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Draggable palette item (LEFT PANEL)
-// ─────────────────────────────────────────────────────────────────────────────
-function PaletteItem({
-  dragId, label, icon, sub, color,
-}: { dragId: string; label: string; icon: React.ReactNode; sub?: string; color?: string; }) {
-  const parsed = parsePalId(dragId);
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
-    id: dragId,
-    data: parsed ?? {},   // pass elType + columnKey so handleDragEnd can read them
-  });
+function ElResizeW({ w, zoomRef, onResize }: {
+  w: number; zoomRef: React.MutableRefObject<number>; onResize: (w: number) => void;
+}) {
+  const startX = useRef<number | null>(null);
+  const startW = useRef(w);
   return (
     <div
-      ref={setNodeRef} {...attributes} {...listeners}
-      title={sub}
-      className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border border-transparent cursor-grab active:cursor-grabbing select-none transition-all
-        ${isDragging ? 'opacity-30 scale-95' : 'hover:bg-primary/5 hover:border-primary/20 hover:text-primary group'}`}
+      className="absolute right-0 inset-y-0 w-3 cursor-e-resize z-20 group/wr flex items-center justify-end"
+      onMouseDown={e => {
+        e.preventDefault(); e.stopPropagation();
+        startX.current = e.clientX; startW.current = w;
+        const onMove = (ev: MouseEvent) => {
+          if (startX.current === null) return;
+          const dx = (ev.clientX - startX.current) / (zoomRef.current / 100);
+          onResize(Math.max(40, Math.round(startW.current + dx)));
+        };
+        const onUp = () => { startX.current = null; window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
+        window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
+      }}
+      onClick={e => e.stopPropagation()}
     >
-      <span className={`${color ?? 'text-muted-foreground group-hover:text-primary'} shrink-0 transition-colors`}>{icon}</span>
-      <div className="min-w-0">
-        <p className="text-xs font-semibold text-foreground group-hover:text-primary leading-tight">{label}</p>
-        {sub && <p className="text-[10px] text-muted-foreground leading-tight">{sub}</p>}
-      </div>
-      <GripVertical size={11} className="ml-auto text-muted-foreground/40 shrink-0 group-hover:text-primary/40" />
+      <div className="w-0.5 h-5 rounded bg-primary/40 opacity-0 group-hover/wr:opacity-100 transition-opacity" />
     </div>
   );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Sortable header element (vertical)
+// Column width resize handle (right edge of <th>)
 // ─────────────────────────────────────────────────────────────────────────────
-function SortableHeaderEl({
-  el, selected, canEdit, isInsertTarget,
-  onSelect, onDelete,
-}: {
-  el: LayoutEl; selected: boolean; canEdit: boolean; isInsertTarget: boolean;
-  onSelect: () => void; onDelete: () => void;
+function ColResizeW({ colId, width, zoomRef, onUpdate }: {
+  colId: string; width: number; zoomRef: React.MutableRefObject<number>;
+  onUpdate: (id: string, patch: any) => void;
 }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: el.id, data: { zone: 'header' },
-  });
-
+  const startX = useRef<number | null>(null);
+  const startW = useRef(width);
   return (
-    <>
-      {/* Blue insert indicator line ABOVE this element */}
-      {isInsertTarget && <div className="h-0.5 bg-primary rounded mx-1 pointer-events-none" />}
-
-      <div
-        ref={setNodeRef}
-        style={{ transform: CSS.Transform.toString(transform), transition }}
-        onClick={onSelect}
-        className={`relative group rounded cursor-pointer transition-all ${isDragging ? 'opacity-20' : ''}
-          ${selected ? 'ring-2 ring-primary ring-offset-1 bg-primary/[0.03]' : 'hover:ring-1 hover:ring-primary/30 hover:bg-gray-50/80'}`}
-      >
-        {/* Left drag handle */}
-        {canEdit && (
-          <div {...attributes} {...listeners} onClick={e => e.stopPropagation()}
-            className="absolute -left-7 top-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing text-gray-300 hover:text-gray-500 opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded">
-            <GripVertical size={14} />
-          </div>
-        )}
-        {/* Right delete button */}
-        {canEdit && (
-          <button onClick={e => { e.stopPropagation(); onDelete(); }}
-            className="absolute -right-7 top-1/2 -translate-y-1/2 text-red-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded">
-            <Trash2 size={12} />
-          </button>
-        )}
-        <div className="py-0.5 px-0.5">
-          <ElView el={el} />
-        </div>
-      </div>
-    </>
+    <div
+      className="absolute right-0 inset-y-0 w-3 cursor-col-resize z-20 group/rz"
+      onMouseDown={e => {
+        e.preventDefault(); e.stopPropagation();
+        startX.current = e.clientX; startW.current = width;
+        const onMove = (ev: MouseEvent) => {
+          if (startX.current === null) return;
+          onUpdate(colId, { width: Math.max(60, Math.round(startW.current + (ev.clientX - startX.current) / (zoomRef.current / 100))) });
+        };
+        const onUp = () => { startX.current = null; window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
+        window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
+      }}
+      onClick={e => e.stopPropagation()}
+    >
+      <div className="absolute right-0 inset-y-0 w-0.5 bg-primary/40 opacity-0 group-hover/rz:opacity-100 transition-all" />
+    </div>
   );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Column resize handle — draggable right border of a <th>
+// CanvasEl — freely positioned element, pointer-drag to move
 // ─────────────────────────────────────────────────────────────────────────────
-function ColResizeHandle({
-  colId, width, zoomRef, onUpdate,
-}: { colId: string; width: number; zoomRef: React.MutableRefObject<number>; onUpdate: (id: string, patch: any) => void; }) {
-  const startX = useRef<number | null>(null);
-  const startW = useRef(width);
-
+function CanvasElBox({ el, selected, canEdit, zoomRef, onSelect, onDelete, onUpdate }: {
+  el: FreeEl; selected: boolean; canEdit: boolean;
+  zoomRef: React.MutableRefObject<number>;
+  onSelect: () => void; onDelete: () => void;
+  onUpdate: (patch: Partial<FreeEl & Pos>) => void;
+}) {
   const onMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    startX.current = e.clientX;
-    startW.current = width;
-
+    if (!canEdit) { onSelect(); return; }
+    if ((e.target as HTMLElement).closest('[data-nodrag]')) return;
+    e.preventDefault(); e.stopPropagation();
+    onSelect();
+    const sx = e.clientX, sy = e.clientY, ox = el.x, oy = el.y;
     const onMove = (ev: MouseEvent) => {
-      if (startX.current === null) return;
-      const delta = (ev.clientX - startX.current) / (zoomRef.current / 100);
-      onUpdate(colId, { width: Math.max(60, Math.round(startW.current + delta)) });
+      const s = zoomRef.current / 100;
+      onUpdate({ x: Math.max(0, ox + (ev.clientX - sx) / s), y: Math.max(0, oy + (ev.clientY - sy) / s) });
     };
-    const onUp = () => {
-      startX.current = null;
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    const onUp = () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
+    window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
   };
 
   return (
     <div
-      className="absolute right-0 inset-y-0 w-3 cursor-col-resize z-20 group/rz"
+      style={{ position: 'absolute', left: Math.round(el.x), top: Math.round(el.y), width: el.w }}
+      className={`group/el rounded transition-shadow ${canEdit ? 'cursor-move' : ''}
+        ${selected
+          ? 'ring-2 ring-primary ring-offset-1 shadow-[0_0_0_4px_rgba(20,184,166,0.08)]'
+          : canEdit ? 'hover:ring-1 hover:ring-primary/40' : ''}`}
       onMouseDown={onMouseDown}
-      onClick={e => e.stopPropagation()}
-      title="Seret untuk ubah lebar kolom"
+      onClick={e => { e.stopPropagation(); onSelect(); }}
     >
-      {/* Visible resize indicator line */}
-      <div className="absolute right-0 inset-y-0 w-0.5 bg-gray-300 opacity-0 group-hover/rz:opacity-100 group-active/rz:opacity-100 group-active/rz:bg-primary transition-all" />
-      {/* Wide invisible hit area */}
-      <div className="absolute inset-0" />
+      <div className="px-0.5 py-0.5 pointer-events-none select-none overflow-hidden">
+        <ElView el={el} />
+      </div>
+
+      {canEdit && (
+        <button
+          data-nodrag=""
+          className="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-red-500 text-white flex items-center justify-center opacity-0 group-hover/el:opacity-100 transition-opacity z-30 shadow-md"
+          onMouseDown={e => e.stopPropagation()}
+          onClick={e => { e.stopPropagation(); onDelete(); }}
+        >
+          <X size={10} />
+        </button>
+      )}
+
+      {canEdit && (
+        <div data-nodrag="">
+          <ElResizeW w={el.w} zoomRef={zoomRef} onResize={w => onUpdate({ w })} />
+        </div>
+      )}
     </div>
   );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Sortable column header (horizontal in table)
+// Column header cell (no sortable — part of TableBlock)
 // ─────────────────────────────────────────────────────────────────────────────
-function SortableColTh({
-  col, selected, canEdit, isInsertTarget,
-  onSelect, onDelete, onUpdate, zoomRef,
-}: {
-  col: ColumnEl; selected: boolean; canEdit: boolean; isInsertTarget: boolean;
+function ColTh({ col, canEdit, onSelect, onDelete, onUpdate, zoomRef }: {
+  col: ColumnEl; canEdit: boolean;
   onSelect: () => void; onDelete: () => void;
   onUpdate: (id: string, patch: any) => void;
   zoomRef: React.MutableRefObject<number>;
 }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: col.id, data: { zone: 'table' },
-  });
   const colW = col.width ?? 140;
-
   return (
-    <>
-      {/* Vertical insert indicator */}
-      {isInsertTarget && <td className="p-0 bg-primary pointer-events-none" style={{ width: 2, minWidth: 2 }} />}
-      <th
-        ref={setNodeRef}
-        style={{
-          transform: CSS.Transform.toString(transform),
-          transition,
-          opacity: isDragging ? 0.2 : 1,
-          width: colW,
-          minWidth: colW,
-          position: 'relative',
-        }}
-        onClick={onSelect}
-        className={`group/col border-b-2 border-gray-700 px-3 py-2.5 cursor-pointer select-none overflow-visible transition-all
-          ${col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left'}
-          ${selected ? 'bg-primary/15 !border-b-primary' : 'bg-gray-100 hover:bg-primary/5'}`}
-      >
-        <div className={`flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-gray-700 truncate
-          ${col.align === 'right' ? 'justify-end' : col.align === 'center' ? 'justify-center' : 'justify-start'}`}>
-          {canEdit && (
-            <span {...attributes} {...listeners} onClick={e => e.stopPropagation()}
-              className="cursor-grab active:cursor-grabbing text-gray-400 hover:text-gray-600 shrink-0">
-              <GripVertical size={10} />
-            </span>
-          )}
-          <span className="truncate">{col.label || col.columnKey || '—'}</span>
-        </div>
-
-        {/* Delete ✕ */}
-        {canEdit && (
-          <button onClick={e => { e.stopPropagation(); onDelete(); }}
-            className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-100 text-red-500 hover:bg-red-500 hover:text-white flex items-center justify-center opacity-0 group-hover/col:opacity-100 transition-opacity z-30">
-            <X size={8} />
-          </button>
-        )}
-
-        {/* Resize handle on right edge */}
-        {canEdit && <ColResizeHandle colId={col.id} width={colW} zoomRef={zoomRef} onUpdate={onUpdate} />}
-      </th>
-    </>
+    <th
+      style={{ width: colW, minWidth: colW, position: 'relative' }}
+      className={`group/col border-b-2 border-gray-700 px-3 py-2 select-none overflow-visible bg-gray-100 cursor-pointer
+        ${col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left'}`}
+      onClick={e => { e.stopPropagation(); onSelect(); }}
+    >
+      <span className="text-[10px] font-bold uppercase tracking-wide text-gray-700 truncate block">
+        {col.label || col.columnKey || '—'}
+      </span>
+      {canEdit && (
+        <button
+          className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-100 text-red-500 hover:bg-red-500 hover:text-white flex items-center justify-center opacity-0 group-hover/col:opacity-100 transition-opacity z-30"
+          onMouseDown={e => e.stopPropagation()}
+          onClick={e => { e.stopPropagation(); onDelete(); }}
+        >
+          <X size={8} />
+        </button>
+      )}
+      {canEdit && <ColResizeW colId={col.id} width={colW} zoomRef={zoomRef} onUpdate={onUpdate} />}
+    </th>
   );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Properties panel (right)
+// TableBlock — moveable table with columns; pointer-drag to reposition
 // ─────────────────────────────────────────────────────────────────────────────
-function PropertiesPanel({
-  el, cols, onUpdate, onDelete, onClose,
-}: { el: LayoutEl; cols: { key: string; label: string }[]; onUpdate: (p: any) => void; onDelete: () => void; onClose: () => void; }) {
+function TableBlock({ columns, tx, ty, selected, canEdit, zoomRef, onSelect, onSelectCol, onMove, onUpdateCol, onDeleteCol }: {
+  columns: ColumnEl[]; tx: number; ty: number; selected: boolean; canEdit: boolean;
+  zoomRef: React.MutableRefObject<number>;
+  onSelect: () => void; onSelectCol: (id: string) => void;
+  onMove: (x: number, y: number) => void;
+  onUpdateCol: (id: string, patch: any) => void; onDeleteCol: (id: string) => void;
+}) {
+  const totalW = Math.max(columns.reduce((s, c) => s + (c.width ?? 140), 0), 80);
+
+  const onDragStart = (e: React.MouseEvent) => {
+    if (!canEdit) return;
+    e.preventDefault(); e.stopPropagation();
+    onSelect();
+    const sx = e.clientX, sy = e.clientY, stx = tx, sty = ty;
+    const onM = (ev: MouseEvent) => {
+      const s = zoomRef.current / 100;
+      onMove(Math.max(0, stx + (ev.clientX - sx) / s), Math.max(0, sty + (ev.clientY - sy) / s));
+    };
+    const onU = () => { window.removeEventListener('mousemove', onM); window.removeEventListener('mouseup', onU); };
+    window.addEventListener('mousemove', onM); window.addEventListener('mouseup', onU);
+  };
+
+  return (
+    <div
+      style={{ position: 'absolute', left: Math.round(tx), top: Math.round(ty), width: totalW }}
+      className={`rounded transition-shadow ${selected ? 'ring-2 ring-primary shadow-[0_0_0_4px_rgba(20,184,166,0.08)]' : canEdit ? 'hover:ring-1 hover:ring-primary/40' : ''}`}
+      onClick={e => { e.stopPropagation(); onSelect(); }}
+    >
+      {/* Drag handle bar */}
+      {canEdit && (
+        <div
+          className="h-5 flex items-center justify-center gap-1 rounded-t cursor-move bg-gray-50 hover:bg-primary/5 text-gray-400 hover:text-primary transition-colors select-none border border-b-0 border-dashed border-gray-200"
+          onMouseDown={onDragStart}
+        >
+          <GripVertical size={11} />
+          <span className="text-[9px] font-semibold uppercase tracking-widest">Seret tabel · {columns.length} kolom</span>
+        </div>
+      )}
+
+      <table className="border-collapse text-sm" style={{ tableLayout: 'fixed', width: totalW }}>
+        <colgroup>{columns.map(c => <col key={c.id} style={{ width: c.width ?? 140 }} />)}</colgroup>
+        <thead>
+          <tr>
+            {columns.map(col => (
+              <ColTh key={col.id} col={col} canEdit={canEdit}
+                onSelect={() => onSelectCol(col.id)}
+                onDelete={() => onDeleteCol(col.id)}
+                onUpdate={onUpdateCol}
+                zoomRef={zoomRef}
+              />
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {[0,1,2,3].map(ri => (
+            <tr key={ri} className={ri % 2 === 1 ? 'bg-gray-50' : 'bg-white'}>
+              {columns.map(col => (
+                <td key={col.id}
+                  style={{ width: col.width ?? 140, maxWidth: col.width ?? 140 }}
+                  className={`px-3 py-2 text-gray-400 text-xs border-b border-gray-100 overflow-hidden text-ellipsis whitespace-nowrap
+                    ${col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left'}`}>
+                  {sampleVal(col.format)}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Palette item (draggable from sidebar)
+// ─────────────────────────────────────────────────────────────────────────────
+function PaletteItem({ dragId, label, sub, icon, color = 'text-foreground' }: {
+  dragId: string; label: string; sub?: string; icon: React.ReactNode; color?: string;
+}) {
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id: dragId, data: parsePalId(dragId) ?? {},
+  });
+  return (
+    <div ref={setNodeRef} {...attributes} {...listeners}
+      className={`flex items-center gap-2.5 px-3 py-2 rounded-lg cursor-grab active:cursor-grabbing select-none transition-all hover:bg-muted ${isDragging ? 'opacity-30' : ''} ${color}`}
+    >
+      <span className="shrink-0 text-muted-foreground">{icon}</span>
+      <div className="min-w-0">
+        <p className="text-xs font-medium leading-tight truncate">{label}</p>
+        {sub && <p className="text-[10px] text-muted-foreground/60 truncate">{sub}</p>}
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Properties panel (right column)
+// ─────────────────────────────────────────────────────────────────────────────
+function PropertiesPanel({ el, isTable, cols, tableX, tableY, onUpdate, onUpdateTable, onDelete, onClose }: {
+  el: LayoutEl | null; isTable: boolean;
+  cols: { key: string; label: string }[];
+  tableX: number; tableY: number;
+  onUpdate: (p: any) => void;
+  onUpdateTable: (x: number, y: number) => void;
+  onDelete: () => void; onClose: () => void;
+}) {
   const L = ({ c }: { c: string }) => <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-1">{c}</label>;
   const Inp = (p: React.InputHTMLAttributes<HTMLInputElement>) => <input {...p} className={`w-full px-2.5 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/30 ${p.className ?? ''}`} />;
   const Sel = (p: React.SelectHTMLAttributes<HTMLSelectElement>) => <select {...p} className="w-full px-2.5 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-primary/30" />;
@@ -362,51 +447,73 @@ function PropertiesPanel({
     </div>
   );
 
+  const title = isTable ? 'Tabel' : el?.type === 'static-text' ? 'Teks' : el?.type === 'logo' ? 'Logo'
+    : el?.type === 'divider' ? 'Garis' : el?.type === 'spacer' ? 'Spacer'
+    : el?.type === 'print-date' ? 'Tgl. Cetak' : el?.type === 'column' ? 'Kolom' : 'Elemen';
+
   return (
     <div className="flex flex-col h-full">
       <div className="px-4 py-3 border-b border-border bg-muted/30 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-2"><Settings2 size={13} className="text-primary" /><span className="text-[10px] font-bold uppercase tracking-wider">Properti</span></div>
+        <div className="flex items-center gap-2">
+          <Settings2 size={13} className="text-primary" />
+          <span className="text-[10px] font-bold uppercase tracking-wider">{title}</span>
+        </div>
         <button onClick={onClose} className="p-1 text-muted-foreground hover:text-foreground rounded"><X size={13} /></button>
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4 text-sm">
-        {el.type === 'column' && <>
+
+        {/* ── Table position ── */}
+        {isTable && <>
+          <div className="text-[10px] font-semibold text-muted-foreground">Posisi pada kanvas (px)</div>
+          <div className="grid grid-cols-2 gap-2">
+            <div><L c="X" /><Inp type="number" min={0} value={Math.round(tableX)} onChange={e => onUpdateTable(parseInt(e.target.value)||0, tableY)} /></div>
+            <div><L c="Y" /><Inp type="number" min={0} value={Math.round(tableY)} onChange={e => onUpdateTable(tableX, parseInt(e.target.value)||0)} /></div>
+          </div>
+        </>}
+
+        {/* ── Column element ── */}
+        {el?.type === 'column' && <>
           <div><L c="Kolom Data" />
             <Sel value={el.columnKey} onChange={e => onUpdate({ columnKey: e.target.value })}>
-              <option value="">— pilih kolom —</option>
+              <option value="">— pilih —</option>
               {cols.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
             </Sel>
           </div>
           <div><L c="Label Header" /><Inp value={el.label??''} onChange={e => onUpdate({label:e.target.value})} placeholder={el.columnKey||'nama kolom'} /></div>
           <div><L c="Rata Teks" /><AlignBtns v={el.align} onChange={v => onUpdate({align:v})} /></div>
-          <div><L c="Format Nilai" />
+          <div><L c="Format" />
             <Sel value={el.format??'text'} onChange={e => onUpdate({format:e.target.value})}>
-              <option value="text">Teks (default)</option>
-              <option value="number">Angka ribuan (1.234)</option>
-              <option value="decimal2">Desimal 2 angka (1.234,56)</option>
+              <option value="text">Teks</option>
+              <option value="number">Angka (1.234)</option>
+              <option value="decimal2">Desimal (1.234,56)</option>
             </Sel>
           </div>
           <div>
             <L c="Lebar Kolom" />
             <div className="flex gap-2 items-center">
-              <Inp
-                type="number" min={60} max={800} step={10}
-                value={el.width ?? 140}
-                onChange={e => onUpdate({ width: Math.max(60, parseInt(e.target.value) || 140) })}
-                className="flex-1"
-              />
-              <span className="text-xs text-muted-foreground shrink-0">px</span>
-              <button
-                onClick={() => onUpdate({ width: undefined })}
-                className="text-[11px] text-muted-foreground border border-border rounded-lg px-2 py-1.5 hover:bg-muted transition-colors shrink-0"
-                title="Reset ke lebar otomatis"
-              >Auto</button>
+              <Inp type="number" min={60} max={800} step={10} value={el.width ?? 140}
+                onChange={e => onUpdate({ width: Math.max(60, parseInt(e.target.value) || 140) })} className="flex-1" />
+              <span className="text-xs text-muted-foreground">px</span>
+              <button onClick={() => onUpdate({ width: undefined })} className="text-[11px] border border-border rounded-lg px-2 py-1.5 hover:bg-muted shrink-0">Auto</button>
             </div>
-            <p className="text-[10px] text-muted-foreground mt-1">Atau seret tepi kanan kolom di tabel</p>
+            <p className="text-[10px] text-muted-foreground mt-1">Atau seret tepi kanan kolom</p>
           </div>
         </>}
 
-        {el.type === 'static-text' && <>
+        {/* ── Free element: position ── */}
+        {el && el.type !== 'column' && <>
+          <div className="text-[10px] font-semibold text-muted-foreground">Posisi & Ukuran (px)</div>
+          <div className="grid grid-cols-2 gap-2">
+            <div><L c="X" /><Inp type="number" min={0} value={Math.round((el as FreeEl).x)} onChange={e => onUpdate({ x: parseInt(e.target.value)||0 })} /></div>
+            <div><L c="Y" /><Inp type="number" min={0} value={Math.round((el as FreeEl).y)} onChange={e => onUpdate({ y: parseInt(e.target.value)||0 })} /></div>
+          </div>
+          <div><L c="Lebar" /><Inp type="number" min={40} max={1200} step={10} value={(el as FreeEl).w} onChange={e => onUpdate({ w: Math.max(40, parseInt(e.target.value)||100) })} /></div>
+          <hr className="border-border" />
+        </>}
+
+        {/* ── Static text ── */}
+        {el?.type === 'static-text' && <>
           <div><L c="Teks" /><Inp value={el.text??''} onChange={e => onUpdate({text:e.target.value})} /></div>
           <div><L c="Ukuran" />
             <Sel value={el.size??'base'} onChange={e => onUpdate({size:e.target.value})}>
@@ -416,66 +523,56 @@ function PropertiesPanel({
               <option value="xl">Sangat Besar (20pt)</option>
             </Sel>
           </div>
-          <div><L c="Rata Teks" /><AlignBtns v={el.align} onChange={v => onUpdate({align:v})} /></div>
+          <div><L c="Rata" /><AlignBtns v={el.align} onChange={v => onUpdate({align:v})} /></div>
           <div className="flex items-center justify-between">
             <L c="Tebal (Bold)" />
-            <button onClick={() => onUpdate({bold:!el.bold})}
-              className={`w-10 h-6 rounded-full transition-colors relative ${el.bold?'bg-primary':'bg-muted border border-border'}`}>
-              <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow-sm transition-transform ${el.bold?'translate-x-4':''}`} />
+            <button onClick={() => onUpdate({bold:!el.bold})} className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${el.bold?'bg-primary':'bg-gray-200'}`}>
+              <span className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${el.bold?'translate-x-[18px]':'translate-x-[2px]'}`} />
             </button>
           </div>
         </>}
 
-        {el.type === 'logo' && <>
-          <div><L c="Gambar Logo" />
-            <label className="flex flex-col items-center gap-2 border-2 border-dashed border-border rounded-xl p-4 cursor-pointer hover:border-primary/40 hover:bg-primary/5 transition-colors">
+        {/* ── Logo ── */}
+        {el?.type === 'logo' && <>
+          <div>
+            <L c="Upload Logo" />
+            <label className="flex flex-col items-center justify-center w-full h-20 border-2 border-dashed border-border rounded-lg cursor-pointer hover:bg-muted/50 transition-colors overflow-hidden">
               {el.dataUrl
-                ? <img src={el.dataUrl} style={{maxHeight:el.height??56,maxWidth:'100%'}} className="rounded" alt="" />
-                : <><ImageIcon size={22} className="text-muted-foreground/40" /><span className="text-xs text-muted-foreground">Klik untuk upload</span></>
+                ? <img src={el.dataUrl} className="h-full object-contain p-1" alt="" />
+                : <><ImageIcon size={20} className="text-muted-foreground mb-1" /><span className="text-xs text-muted-foreground">Klik untuk pilih gambar</span></>
               }
               <input type="file" accept="image/*" className="hidden" onChange={e => {
-                const f = e.target.files?.[0]; if (!f) return;
-                const r = new FileReader(); r.onload = ev => onUpdate({dataUrl: ev.target?.result}); r.readAsDataURL(f);
+                const file = e.target.files?.[0]; if (!file) return;
+                const reader = new FileReader();
+                reader.onload = ev => onUpdate({ dataUrl: ev.target?.result as string });
+                reader.readAsDataURL(file);
               }} />
             </label>
-            {el.dataUrl && <button onClick={() => onUpdate({dataUrl:undefined})} className="text-[11px] text-destructive hover:underline mt-1">Hapus gambar</button>}
           </div>
           <div><L c="Tinggi (px)" /><Inp type="number" min={20} max={300} value={el.height??56} onChange={e => onUpdate({height:parseInt(e.target.value)||56})} /></div>
-          <div><L c="Posisi" /><AlignBtns v={el.align} onChange={v => onUpdate({align:v})} /></div>
+          <div><L c="Rata" /><AlignBtns v={el.align} onChange={v => onUpdate({align:v})} /></div>
+          {el.dataUrl && <button onClick={() => onUpdate({dataUrl:undefined})} className="text-xs text-red-500 hover:underline">Hapus logo</button>}
         </>}
 
-        {el.type === 'divider' && <p className="text-muted-foreground italic text-center py-4 text-xs">Tidak ada pengaturan untuk garis pemisah.</p>}
-
-        {el.type === 'spacer' && <div><L c="Tinggi (px)" /><Inp type="number" min={4} max={200} value={el.height??12} onChange={e => onUpdate({height:parseInt(e.target.value)||12})} /></div>}
-
-        {el.type === 'print-date' && <>
-          <div><L c="Label Prefiks" /><Inp value={el.label??''} onChange={e => onUpdate({label:e.target.value})} placeholder="Dicetak pada:" /></div>
-          <div><L c="Posisi" /><AlignBtns v={el.align} onChange={v => onUpdate({align:v})} /></div>
-          <p className="text-[10px] text-muted-foreground">Contoh: "{el.label||'Dicetak pada:'} 20 Juli 2026"</p>
+        {el?.type === 'spacer' && <>
+          <div><L c="Tinggi (px)" /><Inp type="number" min={8} max={300} value={el.height??20} onChange={e => onUpdate({height:parseInt(e.target.value)||20})} /></div>
         </>}
-      </div>
 
-      <div className="p-4 border-t border-border shrink-0">
-        <button onClick={() => { onDelete(); onClose(); }}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-destructive border border-destructive/30 rounded-lg hover:bg-destructive/10 transition-colors">
-          <Trash2 size={12} /> Hapus Elemen
-        </button>
-      </div>
-    </div>
-  );
-}
+        {el?.type === 'print-date' && <>
+          <div><L c="Label Prefix" /><Inp value={el.label??'Dicetak pada:'} onChange={e => onUpdate({label:e.target.value})} /></div>
+          <div><L c="Rata" /><AlignBtns v={el.align} onChange={v => onUpdate({align:v})} /></div>
+        </>}
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Empty droppable zone
-// ─────────────────────────────────────────────────────────────────────────────
-function DroppableZone({ id, label }: { id: string; label: string }) {
-  const { setNodeRef, isOver } = useDroppable({ id });
-  return (
-    <div ref={setNodeRef}
-      className={`border-2 border-dashed rounded-lg py-6 text-center text-xs select-none transition-colors ${
-        isOver ? 'border-primary bg-primary/5 text-primary' : 'border-gray-200 text-gray-300'
-      }`}>
-      {isOver ? '⬇ Lepaskan di sini' : label}
+        {/* Delete */}
+        {(el || isTable) && (
+          <div className="pt-2 border-t border-border">
+            <button onClick={onDelete}
+              className="w-full flex items-center justify-center gap-2 py-2 text-xs font-semibold text-red-500 border border-red-200 rounded-lg hover:bg-red-50 transition-colors">
+              <Trash2 size={12} /> Hapus {isTable ? 'Tabel' : title}
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -497,26 +594,28 @@ export default function ReportLayoutEditor() {
   const [loaded, setLoaded]           = useState(false);
   const [selectedId, setSelectedId]   = useState<string | null>(null);
   const [orientation, setOrientation] = useState<Orientation>('portrait');
-  const [zoom, setZoom]               = useState(80); // percent
+  const [tableX, setTableX]           = useState(80);
+  const [tableY, setTableY]           = useState(400);
+  const [zoom, setZoom]               = useState(80);
   const zoomRef = useRef(80);
   useEffect(() => { zoomRef.current = zoom; }, [zoom]);
   const [isSaving, setIsSaving]       = useState(false);
   const [isPrinting, setIsPrinting]   = useState(false);
 
-  // Active drag info for overlay + insert indicator
-  // Use ref for activeDrag so handleDragOver always sees latest value without stale closure
-  const activeDragRef = useRef<{ id: string; isPalette: boolean; label?: string } | null>(null);
-  const [activeDrag, setActiveDrag] = useState<{ id: string; isPalette: boolean; label?: string } | null>(null);
-  const [insertTargetId, setInsertTargetId] = useState<string | null>(null);
+  // Palette drag state (for DragOverlay)
+  const [activeDrag, setActiveDrag] = useState<{ id: string; label?: string } | null>(null);
+
+  const paperRef = useRef<HTMLDivElement>(null);
 
   const canEdit   = !!(user && canCreate(user.role));
   const cols      = useMemo(() => availCols(report), [report]);
-  const headerEls = useMemo(() => elements.filter(e => e.type !== 'column'), [elements]);
+  const freeEls   = useMemo(() => elements.filter(e => e.type !== 'column') as FreeEl[], [elements]);
   const columnEls = useMemo(() => elements.filter(e => e.type === 'column') as ColumnEl[], [elements]);
+  const page      = A4[orientation];
   const selectedEl = useMemo(() => elements.find(e => e.id === selectedId) ?? null, [elements, selectedId]);
-  const page = A4[orientation];
+  const isTableSel = selectedId === '__table__';
 
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
   // ── Load layout ──
   useEffect(() => {
@@ -525,8 +624,13 @@ export default function ReportLayoutEditor() {
       .then(r => r.json())
       .then(d => {
         const cfg = d.layoutConfig;
-        if (Array.isArray(cfg?.elements)) setElements(cfg.elements);
+        if (Array.isArray(cfg?.elements)) {
+          const pg = A4[cfg.orientation === 'landscape' ? 'landscape' : 'portrait'];
+          setElements(migrateEls(cfg.elements, pg));
+        }
         if (cfg?.orientation === 'landscape' || cfg?.orientation === 'portrait') setOrientation(cfg.orientation);
+        if (typeof cfg?.tableX === 'number') setTableX(cfg.tableX);
+        if (typeof cfg?.tableY === 'number') setTableY(cfg.tableY);
         setLoaded(true);
       })
       .catch(() => setLoaded(true));
@@ -542,85 +646,6 @@ export default function ReportLayoutEditor() {
     setElements(p => p.map(e => e.id === id ? { ...e, ...patch } as LayoutEl : e));
   }, []);
 
-  // Insert element before a given id (null = end of corresponding zone)
-  const insertEl = useCallback((el: LayoutEl, beforeId: string | null, zone: 'header' | 'table' | 'end') => {
-    setElements(prev => {
-      // If beforeId is a real element, insert before it (regardless of zone)
-      if (beforeId && prev.some(e => e.id === beforeId)) {
-        const idx = prev.findIndex(e => e.id === beforeId);
-        return [...prev.slice(0, idx), el, ...prev.slice(idx)];
-      }
-      // Otherwise: columns go to end, non-columns go before first column
-      if (el.type === 'column') return [...prev, el];
-      const firstColIdx = prev.findIndex(e => e.type === 'column');
-      if (firstColIdx < 0) return [...prev, el];
-      return [...prev.slice(0, firstColIdx), el, ...prev.slice(firstColIdx)];
-    });
-  }, []);
-
-  // ── DnD handlers ──
-  const handleDragStart = useCallback((e: DragStartEvent) => {
-    const id = String(e.active.id);
-    const isPalette = id.startsWith('pal-');
-    const parsed = isPalette ? parsePalId(id) : null;
-    const info = { id, isPalette, label: parsed?.label };
-    activeDragRef.current = info;
-    setActiveDrag(info);
-    setInsertTargetId(null);
-  }, []);
-
-  // Use ref so this callback never has stale closure on activeDrag
-  const handleDragOver = useCallback((e: DragOverEvent) => {
-    if (!activeDragRef.current?.isPalette) return;
-    const overId = e.over?.id ? String(e.over.id) : null;
-    // Show insert line for any real element id (not zone placeholders)
-    setInsertTargetId(overId && !['header-zone', 'table-zone'].includes(overId) ? overId : null);
-  }, []);
-
-  const handleDragEnd = useCallback((e: DragEndEvent) => {
-    const { active, over } = e;
-    activeDragRef.current = null;
-    setActiveDrag(null);
-    setInsertTargetId(null);
-
-    if (!over) return;
-    const activeId = String(active.id);
-    const overId   = String(over.id);
-
-    // ── From palette → add element ──
-    if (activeId.startsWith('pal-')) {
-      // Parse from id (most reliable) and confirm with data as fallback
-      const parsed = parsePalId(activeId);
-      if (!parsed) return;
-
-      const newEl: LayoutEl = parsed.columnKey
-        ? { id: genId(), type: 'column', columnKey: parsed.columnKey, label: '', align: 'left', format: 'text' }
-        : makeDefault(parsed.elType as Exclude<ElType, 'column'>);
-
-      // Determine where to insert:
-      //   If dropped over a real element → insert before it
-      //   If dropped on 'table-zone'     → append to column list (insertEl handles)
-      //   Otherwise                      → append to appropriate zone (insertEl handles)
-      const overEl = elements.find(el => el.id === overId);
-      const zone: 'header' | 'table' | 'end' =
-        overId === 'table-zone' ? 'table' :
-        overId === 'header-zone' ? 'header' : 'end';
-      insertEl(newEl, overEl ? overId : null, zone);
-      setSelectedId(newEl.id);
-      return;
-    }
-
-    // ── Canvas reorder (header ↕  or column ↔) ──
-    if (activeId !== overId) {
-      setElements(prev => {
-        const from = prev.findIndex(el => el.id === activeId);
-        const to   = prev.findIndex(el => el.id === overId);
-        if (from < 0 || to < 0) return prev;
-        return arrayMove(prev, from, to);
-      });
-    }
-  }, [elements, insertEl]);
-
   // ── Save ──
   const handleSave = async () => {
     setIsSaving(true);
@@ -628,7 +653,7 @@ export default function ReportLayoutEditor() {
       const r = await fetch(`${BASE}/api/reports/${reportId}/layout`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ layoutConfig: { elements, orientation } }),
+        body: JSON.stringify({ layoutConfig: { elements, orientation, tableX, tableY } }),
       });
       if (!r.ok) throw new Error();
       toast.success('Layout berhasil disimpan');
@@ -636,7 +661,7 @@ export default function ReportLayoutEditor() {
     finally { setIsSaving(false); }
   };
 
-  // ── Generate & download PDF directly (no preview window) ──
+  // ── PDF download (no preview window) ──
   const handlePrint = async () => {
     setIsPrinting(true);
     try {
@@ -649,83 +674,58 @@ export default function ReportLayoutEditor() {
 
       const isLand = orientation === 'landscape';
       const doc = new jsPDF({ orientation: isLand ? 'l' : 'p', unit: 'mm', format: 'a4' });
-      const pageW  = doc.internal.pageSize.getWidth();
+      const pageW   = doc.internal.pageSize.getWidth();
       const marginX = 22;
       const contentW = pageW - marginX * 2;
-      let y = marginX;
 
-      // ── Header elements ──
-      for (const el of headerEls) {
+      // Render free elements sorted by Y for top-to-bottom PDF flow
+      let y = marginX;
+      const sorted = [...freeEls].sort((a, b) => a.y - b.y);
+
+      for (const el of sorted) {
         if (el.type === 'static-text') {
           const fs = el.size === 'xl' ? 18 : el.size === 'lg' ? 14 : el.size === 'sm' ? 8 : 11;
-          doc.setFontSize(fs);
-          doc.setFont('helvetica', el.bold ? 'bold' : 'normal');
-          doc.setTextColor(26, 26, 26);
+          doc.setFontSize(fs); doc.setFont('helvetica', el.bold ? 'bold' : 'normal'); doc.setTextColor(26, 26, 26);
           const ax = el.align === 'right' ? pageW - marginX : el.align === 'center' ? pageW / 2 : marginX;
-          const jAlign = (el.align === 'center' ? 'center' : el.align === 'right' ? 'right' : 'left') as any;
-          doc.text(el.text || '', ax, y, { align: jAlign, maxWidth: contentW });
+          doc.text(el.text || '', ax, y, { align: (el.align === 'center' ? 'center' : el.align === 'right' ? 'right' : 'left') as any, maxWidth: contentW });
           y += fs * 0.38 + 3;
-
         } else if (el.type === 'logo' && el.dataUrl) {
           const hMM = Math.min((el.height ?? 56) * 0.2646, 28);
           const wMM = hMM * 3;
           const ix = el.align === 'right' ? pageW - marginX - wMM : el.align === 'center' ? (pageW - wMM) / 2 : marginX;
-          const fmt = el.dataUrl.includes('image/jpeg') ? 'JPEG' : 'PNG';
-          try { doc.addImage(el.dataUrl, fmt, ix, y, wMM, hMM); } catch { /* skip bad image */ }
+          try { doc.addImage(el.dataUrl, el.dataUrl.includes('jpeg') ? 'JPEG' : 'PNG', ix, y, wMM, hMM); } catch {}
           y += hMM + 3;
-
         } else if (el.type === 'divider') {
-          doc.setDrawColor(180, 180, 180);
-          doc.setLineWidth(0.3);
-          doc.line(marginX, y, pageW - marginX, y);
-          y += 5;
-
+          doc.setDrawColor(180, 180, 180); doc.setLineWidth(0.3);
+          doc.line(marginX, y, pageW - marginX, y); y += 5;
         } else if (el.type === 'spacer') {
-          y += Math.max((el.height ?? 12) * 0.2646, 2);
-
+          y += Math.max((el.height ?? 20) * 0.2646, 2);
         } else if (el.type === 'print-date') {
-          doc.setFontSize(8);
-          doc.setFont('helvetica', 'normal');
-          doc.setTextColor(100, 100, 100);
+          doc.setFontSize(8); doc.setFont('helvetica', 'normal'); doc.setTextColor(100, 100, 100);
           const ds = `${el.label || 'Dicetak pada:'} ${new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })}`;
           const ax = el.align === 'right' ? pageW - marginX : el.align === 'center' ? pageW / 2 : marginX;
-          const jAlign = (el.align === 'center' ? 'center' : el.align === 'right' ? 'right' : 'left') as any;
-          doc.text(ds, ax, y, { align: jAlign });
-          doc.setTextColor(0, 0, 0);
-          y += 7;
+          doc.text(ds, ax, y, { align: (el.align === 'center' ? 'center' : el.align === 'right' ? 'right' : 'left') as any });
+          doc.setTextColor(0, 0, 0); y += 7;
         }
       }
 
-      // ── Table ──
       if (columnEls.length > 0) {
         const rows = (data.rows ?? []) as Record<string, any>[];
         const head = [columnEls.map(c => c.label || c.columnKey || '')];
-        const body = rows.map(row =>
-          columnEls.map(c => {
-            const v = row[c.columnKey];
-            if (v == null) return '';
-            if (c.format === 'number')   return Number(v).toLocaleString('id-ID', { maximumFractionDigits: 0 });
-            if (c.format === 'decimal2') return Number(v).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-            return String(v);
-          })
-        );
-
-        // Scale column widths proportionally to fit content area
+        const body = rows.map(row => columnEls.map(c => {
+          const v = row[c.columnKey];
+          if (v == null) return '';
+          if (c.format === 'number')   return Number(v).toLocaleString('id-ID', { maximumFractionDigits: 0 });
+          if (c.format === 'decimal2') return Number(v).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          return String(v);
+        }));
         const totalPx = columnEls.reduce((s, c) => s + (c.width ?? 140), 0);
         const colStyles: Record<number, any> = {};
         columnEls.forEach((c, i) => {
-          colStyles[i] = {
-            halign: c.align === 'right' ? 'right' : c.align === 'center' ? 'center' : 'left',
-            cellWidth: contentW * ((c.width ?? 140) / totalPx),
-          };
+          colStyles[i] = { halign: c.align === 'right' ? 'right' : c.align === 'center' ? 'center' : 'left', cellWidth: contentW * ((c.width ?? 140) / totalPx) };
         });
-
         autoTable(doc, {
-          startY: y + 2,
-          head,
-          body,
-          columnStyles: colStyles,
-          tableWidth: contentW,
+          startY: y + 2, head, body, columnStyles, tableWidth: contentW,
           margin: { left: marginX, right: marginX },
           styles: { fontSize: 8, cellPadding: 1.8, overflow: 'ellipsize' },
           headStyles: { fillColor: [240, 240, 240], textColor: [30, 30, 30], fontStyle: 'bold', lineColor: [200, 200, 200], lineWidth: 0.2 },
@@ -738,23 +738,67 @@ export default function ReportLayoutEditor() {
       doc.save(`${safeName}.pdf`);
       toast.success('PDF berhasil diunduh');
     } catch (err) {
-      console.error(err);
-      toast.error('Gagal membuat PDF');
-    } finally {
-      setIsPrinting(false);
-    }
+      console.error(err); toast.error('Gagal membuat PDF');
+    } finally { setIsPrinting(false); }
   };
 
-  // ── Loading ──
-  if (isLoading || !loaded) return <div className="flex items-center justify-center h-screen bg-background"><RefreshCcw className="animate-spin text-primary w-7 h-7" /></div>;
-  if (!report) return <div className="flex items-center justify-center h-screen text-muted-foreground">Report tidak ditemukan.</div>;
+  // ── DnD handlers — palette items only ──
+  const handleDragStart = useCallback((e: DragStartEvent) => {
+    const id = String(e.active.id);
+    const parsed = parsePalId(id);
+    setActiveDrag({ id, label: parsed?.label });
+  }, []);
 
-  // DragOverlay content
-  const overlayEl = activeDrag && !activeDrag.isPalette ? elements.find(e => e.id === activeDrag.id) : null;
+  const handleDragEnd = useCallback((e: DragEndEvent) => {
+    setActiveDrag(null);
+    const activeId = String(e.active.id);
+    if (!activeId.startsWith('pal-')) return;
+
+    const parsed = parsePalId(activeId);
+    if (!parsed) return;
+
+    // Compute paper-relative drop position
+    const paperRect = paperRef.current?.getBoundingClientRect();
+    const translated = e.active.rect.current.translated;
+
+    let x = page.mx, y = page.my;
+    if (paperRect && translated) {
+      const s = zoomRef.current / 100;
+      x = Math.max(0, Math.min((translated.left - paperRect.left) / s, page.w - 40));
+      y = Math.max(0, Math.min((translated.top  - paperRect.top)  / s, page.h - 20));
+    }
+
+    if (parsed.columnKey) {
+      const newCol: ColumnEl = { id: genId(), type: 'column', columnKey: parsed.columnKey, label: '', align: 'left', format: 'text', width: 140 };
+      setElements(prev => [...prev, newCol]);
+      setSelectedId(newCol.id);
+      // Position table at drop location only for the first column
+      setElements(prev => {
+        const cols = prev.filter(el => el.type === 'column');
+        if (cols.length === 1) { setTableX(x); setTableY(y); }
+        return prev;
+      });
+    } else {
+      const newEl = makeDefault(parsed.elType as Exclude<ElType, 'column'>, x, y, page);
+      setElements(prev => [...prev, newEl]);
+      setSelectedId(newEl.id);
+    }
+  }, [page]);
+
+  // ── Loading state ──
+  if (isLoading || !loaded) return (
+    <div className="flex items-center justify-center h-screen bg-background">
+      <RefreshCcw className="animate-spin text-primary w-7 h-7" />
+    </div>
+  );
+  if (!report) return (
+    <div className="flex items-center justify-center h-screen text-muted-foreground">
+      Report tidak ditemukan.
+    </div>
+  );
 
   return (
-    <DndContext sensors={sensors} collisionDetection={closestCenter}
-      onDragStart={handleDragStart} onDragOver={handleDragOver} onDragEnd={handleDragEnd}>
+    <DndContext sensors={sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
 
       <div className="flex flex-col h-screen bg-background font-sans overflow-hidden">
 
@@ -800,182 +844,138 @@ export default function ReportLayoutEditor() {
 
           {/* ── Left palette ── */}
           <aside className="w-[196px] bg-card border-r border-border flex flex-col shrink-0 overflow-y-auto">
-            {/* Header elements */}
             <div className="p-3 border-b border-border">
-              <p className="text-[9px] font-bold text-muted-foreground uppercase tracking-widest mb-2 px-1">Elemen Header</p>
+              <p className="text-[9px] font-bold text-muted-foreground uppercase tracking-widest mb-2 px-1">Elemen Bebas</p>
+              <p className="text-[9px] text-muted-foreground px-1 mb-2">Seret & taruh di mana saja ↗</p>
               <div className="space-y-0.5">
                 {[
                   { type: 'static-text' as const, label: 'Teks Statis',  sub: 'Judul / keterangan',   icon: <Type size={13}/> },
                   { type: 'logo'        as const, label: 'Logo',         sub: 'Gambar perusahaan',     icon: <ImageIcon size={13}/> },
                   { type: 'divider'     as const, label: 'Garis',        sub: 'Pemisah horizontal',    icon: <Minus size={13}/> },
-                  { type: 'spacer'      as const, label: 'Spacer',       sub: 'Jarak kosong vertikal', icon: <ArrowUpDown size={13}/> },
+                  { type: 'spacer'      as const, label: 'Spacer',       sub: 'Jarak kosong',          icon: <ArrowUpDown size={13}/> },
                   { type: 'print-date'  as const, label: 'Tgl. Cetak',   sub: 'Tanggal otomatis',      icon: <Calendar size={13}/> },
                 ].map(({ type, label, sub, icon }) => (
                   canEdit
-                    ? <PaletteItem key={type} dragId={`pal-${type}`} label={label} sub={sub} icon={icon}
-                        // pass data via id parsing in handleDragEnd
-                      />
+                    ? <PaletteItem key={type} dragId={`pal-${type}`} label={label} sub={sub} icon={icon} />
                     : <div key={type} className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground opacity-50">{icon} {label}</div>
                 ))}
               </div>
             </div>
 
-            {/* Column items */}
             <div className="p-3 flex-1">
-              <p className="text-[9px] font-bold text-muted-foreground uppercase tracking-widest mb-2 px-1">
+              <p className="text-[9px] font-bold text-muted-foreground uppercase tracking-widest mb-1 px-1">
                 Kolom Data <span className="text-primary">({cols.length})</span>
               </p>
-              <p className="text-[9px] text-muted-foreground px-1 mb-2">Seret ke area tabel ↓</p>
+              <p className="text-[9px] text-muted-foreground px-1 mb-2">Seret ke kanvas →</p>
               {cols.length === 0
-                ? <p className="text-[10px] text-muted-foreground italic px-1 leading-relaxed">Belum ada kolom. Tambahkan field di Query Builder.</p>
+                ? <p className="text-[10px] text-muted-foreground italic px-1">Belum ada kolom.</p>
                 : cols.map(col => (
                     canEdit
-                      ? <PaletteItem key={col.key} dragId={`pal-col-${col.key}`} label={col.label} icon={<Columns size={12}/>} color="text-primary/60" />
+                      ? <PaletteItem key={col.key} dragId={`pal-col-${col.key}`} label={col.label} icon={<Columns size={12}/>} color="text-primary/80" />
                       : <div key={col.key} className="flex items-center gap-2 px-3 py-1.5 text-xs text-muted-foreground opacity-50"><Columns size={11}/>{col.label}</div>
                   ))
               }
             </div>
           </aside>
 
-          {/* ── Center: A4 canvas ── */}
-          <main className="flex-1 overflow-auto bg-[#e0e0e0] flex flex-col items-center py-6 px-10 gap-4">
+          {/* ── Center: free-form A4 canvas ── */}
+          <main className="flex-1 overflow-auto bg-[#d8d8d8] flex flex-col items-center py-6 px-8 gap-4">
 
-            {/* Toolbar: hint + zoom controls */}
+            {/* Toolbar bar */}
             <div className="flex items-center gap-3 text-[10px] text-gray-500 bg-white/80 rounded-full px-4 py-1.5 shadow-sm backdrop-blur-sm flex-wrap justify-center sticky top-0 z-10">
               <span>📐 A4 {orientation === 'portrait' ? '210×297mm' : '297×210mm'}</span>
               <span className="text-gray-300">|</span>
-              <span><GripVertical size={10} className="inline"/> Seret dari kiri · Seret tepi kolom untuk resize</span>
+              <span>Seret elemen ke mana saja · Seret tepi untuk resize</span>
               <span className="text-gray-300">|</span>
-              {/* Zoom controls */}
+              {/* Zoom */}
               <div className="flex items-center gap-0.5 bg-gray-100 rounded-full px-1.5 py-0.5">
-                <button
-                  onClick={() => setZoom(z => Math.max(30, z - 10))}
-                  className="w-6 h-6 flex items-center justify-center rounded-full hover:bg-white hover:shadow-sm transition-all text-gray-600"
-                  title="Zoom out (−10%)">
-                  <ZoomOut size={12} />
-                </button>
-                <button
-                  onClick={() => setZoom(100)}
-                  className="text-[11px] font-bold text-gray-700 hover:text-primary transition-colors w-11 text-center tabular-nums"
-                  title="Klik untuk reset ke 100%">
-                  {zoom}%
-                </button>
-                <button
-                  onClick={() => setZoom(z => Math.min(200, z + 10))}
-                  className="w-6 h-6 flex items-center justify-center rounded-full hover:bg-white hover:shadow-sm transition-all text-gray-600"
-                  title="Zoom in (+10%)">
-                  <ZoomIn size={12} />
-                </button>
+                <button onClick={() => setZoom(z => Math.max(30, z - 10))} className="w-6 h-6 flex items-center justify-center rounded-full hover:bg-white hover:shadow-sm transition-all text-gray-600" title="Zoom out"><ZoomOut size={12} /></button>
+                <button onClick={() => setZoom(100)} className="text-[11px] font-bold text-gray-700 hover:text-primary w-11 text-center tabular-nums" title="Reset 100%">{zoom}%</button>
+                <button onClick={() => setZoom(z => Math.min(200, z + 10))} className="w-6 h-6 flex items-center justify-center rounded-full hover:bg-white hover:shadow-sm transition-all text-gray-600" title="Zoom in"><ZoomIn size={12} /></button>
               </div>
             </div>
 
-            {/* Paper wrapper — sized to the zoomed dimensions so scroll works correctly */}
+            {/* Paper zoom wrapper */}
             <div style={{ width: page.w * zoom / 100, minHeight: page.h * zoom / 100, flexShrink: 0, overflow: 'visible' }}>
               <div
-                className="bg-white shadow-2xl rounded-sm ring-1 ring-black/10"
-                style={{
-                  width: page.w,
-                  minHeight: page.h,
-                  padding: `${page.py} ${page.px}`,
-                  transform: `scale(${zoom / 100})`,
-                  transformOrigin: 'top left',
-                }}
+                ref={paperRef}
+                className="bg-white shadow-2xl rounded-sm ring-1 ring-black/10 relative"
+                style={{ width: page.w, height: page.h, transform: `scale(${zoom / 100})`, transformOrigin: 'top left', overflow: 'hidden' }}
+                onClick={() => setSelectedId(null)}
               >
-              {/* ══ HEADER ZONE ══ */}
-              <SortableContext items={headerEls.map(e => e.id)} strategy={verticalListSortingStrategy}>
-                <div className="relative pl-8 pr-8 space-y-2">
-                  {headerEls.length === 0
-                    ? <DroppableZone id="header-zone" label="⬆ Seret elemen header ke sini (logo, judul, tanggal...)" />
-                    : headerEls.map(el => (
-                        <SortableHeaderEl
-                          key={el.id} el={el}
-                          selected={selectedId === el.id}
-                          canEdit={canEdit}
-                          isInsertTarget={insertTargetId === el.id}
-                          onSelect={() => setSelectedId(el.id)}
-                          onDelete={() => removeEl(el.id)}
-                        />
-                      ))
-                  }
-                </div>
-              </SortableContext>
+                {/* Margin guide lines */}
+                {canEdit && (
+                  <div className="absolute pointer-events-none inset-0" style={{ outline: '1px dashed rgba(99,102,241,0.12)', outlineOffset: `-${page.mx}px` }} />
+                )}
 
-              {/* Divider between header and table */}
-              {headerEls.length > 0 && columnEls.length > 0 && <div className="mt-5 mb-0" />}
+                {/* Drop hint when palette dragging */}
+                {activeDrag && (
+                  <div className="absolute inset-0 bg-primary/[0.03] border-2 border-dashed border-primary/25 pointer-events-none z-50 rounded-sm" />
+                )}
 
-              {/* ══ TABLE ZONE ══ */}
-              {columnEls.length === 0 ? (
-                <div className="mt-4">
-                  <DroppableZone id="table-zone" label="⬇ Seret kolom data ke sini untuk membuat tabel" />
-                </div>
-              ) : (
-                <SortableContext items={columnEls.map(e => e.id)} strategy={horizontalListSortingStrategy}>
-                  <div className="overflow-x-auto mt-4">
-                    <table
-                      className="border-collapse text-sm"
-                      style={{ tableLayout: 'fixed', width: columnEls.reduce((s, c) => s + (c.width ?? 140), 0) }}
-                    >
-                      <colgroup>
-                        {columnEls.map(c => <col key={c.id} style={{ width: c.width ?? 140 }} />)}
-                      </colgroup>
-                      <thead>
-                        <tr>
-                          {columnEls.map(col => (
-                            <SortableColTh
-                              key={col.id} col={col}
-                              selected={selectedId === col.id}
-                              canEdit={canEdit}
-                              isInsertTarget={insertTargetId === col.id}
-                              onSelect={() => setSelectedId(col.id)}
-                              onDelete={() => removeEl(col.id)}
-                              onUpdate={updateEl}
-                              zoomRef={zoomRef}
-                            />
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {[0,1,2,3].map(ri => (
-                          <tr key={ri} className={ri%2===1?'bg-gray-50':'bg-white'}>
-                            {columnEls.map(col => (
-                              <td key={col.id}
-                                style={{ width: col.width ?? 140, maxWidth: col.width ?? 140 }}
-                                className={`px-3 py-2 text-gray-400 text-xs border-b border-gray-100 overflow-hidden text-ellipsis whitespace-nowrap ${col.align==='right'?'text-right':col.align==='center'?'text-center':'text-left'}`}>
-                                {sampleVal(col.format)}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                {/* Free elements */}
+                {freeEls.map(el => (
+                  <CanvasElBox
+                    key={el.id} el={el}
+                    selected={selectedId === el.id}
+                    canEdit={canEdit}
+                    zoomRef={zoomRef}
+                    onSelect={() => setSelectedId(el.id)}
+                    onDelete={() => removeEl(el.id)}
+                    onUpdate={patch => updateEl(el.id, patch as any)}
+                  />
+                ))}
+
+                {/* Table block */}
+                {columnEls.length > 0 && (
+                  <TableBlock
+                    columns={columnEls} tx={tableX} ty={tableY}
+                    selected={isTableSel} canEdit={canEdit} zoomRef={zoomRef}
+                    onSelect={() => setSelectedId('__table__')}
+                    onSelectCol={id => setSelectedId(id)}
+                    onMove={(x, y) => { setTableX(x); setTableY(y); }}
+                    onUpdateCol={updateEl}
+                    onDeleteCol={id => {
+                      removeEl(id);
+                      if (columnEls.length <= 1) setSelectedId(null);
+                    }}
+                  />
+                )}
+
+                {/* Empty state */}
+                {elements.length === 0 && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center text-gray-300 select-none pointer-events-none">
+                    <div className="text-5xl mb-4">📄</div>
+                    <p className="text-sm font-medium text-gray-400">Kanvas Kosong</p>
+                    <p className="text-[11px] mt-1 text-gray-300">Seret elemen dari panel kiri ke sini</p>
                   </div>
-                </SortableContext>
-              )}
-
-              {elements.length === 0 && (
-                <div className="flex flex-col items-center justify-center py-32 text-gray-300 text-center select-none">
-                  <div className="text-5xl mb-3">📄</div>
-                  <p className="text-sm font-medium text-gray-400">Halaman Kosong</p>
-                  <p className="text-[11px] mt-1">Seret elemen dari panel kiri ke halaman ini</p>
-                </div>
-              )}
-            </div>{/* end inner paper */}
-            </div>{/* end zoom wrapper */}
+                )}
+              </div>
+            </div>
           </main>
 
           {/* ── Right: Properties ── */}
-          {selectedEl ? (
+          {(selectedEl || isTableSel) ? (
             <aside className="w-[255px] bg-card border-l border-border flex flex-col shrink-0 overflow-hidden">
               <PropertiesPanel
-                el={selectedEl} cols={cols}
-                onUpdate={patch => updateEl(selectedEl.id, patch)}
-                onDelete={() => removeEl(selectedEl.id)}
+                el={selectedEl} isTable={isTableSel}
+                cols={cols} tableX={tableX} tableY={tableY}
+                onUpdate={patch => selectedEl && updateEl(selectedEl.id, patch)}
+                onUpdateTable={(x, y) => { setTableX(x); setTableY(y); }}
+                onDelete={() => {
+                  if (isTableSel) {
+                    setElements(p => p.filter(e => e.type !== 'column'));
+                    setSelectedId(null);
+                  } else if (selectedEl) {
+                    removeEl(selectedEl.id);
+                  }
+                }}
                 onClose={() => setSelectedId(null)}
               />
             </aside>
           ) : (
             <div className="w-10 bg-card border-l border-border flex items-start justify-center pt-4 shrink-0">
-              <div className="text-[9px] text-muted-foreground/40 writing-mode-vertical select-none" style={{ writingMode: 'vertical-rl' }}>
+              <div className="text-[9px] text-muted-foreground/40 select-none" style={{ writingMode: 'vertical-rl' }}>
                 Klik elemen untuk edit
               </div>
             </div>
@@ -983,18 +983,12 @@ export default function ReportLayoutEditor() {
         </div>
       </div>
 
-      {/* ── Drag Overlay ── */}
-      <DragOverlay dropAnimation={{ duration: 150, easing: 'ease' }}>
+      {/* Palette drag overlay */}
+      <DragOverlay dropAnimation={{ duration: 100, easing: 'ease' }}>
         {activeDrag && (
-          activeDrag.isPalette ? (
-            <div className="bg-primary/10 border-2 border-primary rounded-lg px-4 py-2.5 text-primary text-xs font-bold shadow-xl backdrop-blur-sm whitespace-nowrap">
-              ＋ {activeDrag.label ?? 'Elemen baru'}
-            </div>
-          ) : overlayEl ? (
-            <div className="bg-white ring-2 ring-primary rounded-lg px-4 py-2 shadow-2xl min-w-[120px]">
-              <ElView el={overlayEl} />
-            </div>
-          ) : null
+          <div className="bg-primary/10 border-2 border-primary rounded-lg px-4 py-2.5 text-primary text-xs font-bold shadow-xl whitespace-nowrap pointer-events-none">
+            ＋ {activeDrag.label ?? 'Elemen baru'}
+          </div>
         )}
       </DragOverlay>
     </DndContext>
