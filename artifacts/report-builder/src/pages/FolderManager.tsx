@@ -31,6 +31,7 @@ interface FolderConfig {
   column_mapping: ColMapping[] | null;
   source_type: 'local' | 'gdrive';
   gdrive_folder_id: string | null;
+  auto_erase_file: boolean;
 }
 
 interface FolderFile { name: string; size: number; mtime: string; }
@@ -441,6 +442,7 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
     column_mapping:        folder.column_mapping ?? [] as ColMapping[],
     source_type:           (folder.source_type ?? 'local') as 'local' | 'gdrive',
     gdrive_folder_id:      folder.gdrive_folder_id ?? '',
+    auto_erase_file:       folder.auto_erase_file ?? false,
   });
   const [pathCheck, setPathCheck] = useState<{ resolved: string; exists: boolean; fileCount: number } | null>(null);
   const [checkingPath, setCheckingPath] = useState(false);
@@ -783,6 +785,24 @@ function FolderCard({ folder, onRefresh }: FolderCardProps) {
               <button onClick={() => setCfg(p => ({ ...p, notify_on_sync: !p.notify_on_sync }))}
                 className={`w-10 h-5 rounded-full transition-colors relative shrink-0 ${cfg.notify_on_sync ? 'bg-sky-500' : 'bg-muted-foreground/30'}`}>
                 <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${cfg.notify_on_sync ? 'left-5' : 'left-0.5'}`} />
+              </button>
+            </div>
+
+            {/* Auto Erase File toggle */}
+            <div className={`flex items-center justify-between gap-3 p-3 rounded-lg border transition-colors ${cfg.auto_erase_file ? 'bg-red-50 border-red-200' : 'bg-card border-border'}`}>
+              <div>
+                <p className="text-sm font-semibold flex items-center gap-1.5">
+                  🗑 Auto Hapus File
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {cfg.auto_erase_file
+                    ? 'File akan dihapus permanen setelah DB berhasil diperbarui'
+                    : 'File tetap tersimpan setelah sync'}
+                </p>
+              </div>
+              <button onClick={() => setCfg(p => ({ ...p, auto_erase_file: !p.auto_erase_file }))}
+                className={`w-10 h-5 rounded-full transition-colors relative shrink-0 ${cfg.auto_erase_file ? 'bg-red-500' : 'bg-muted-foreground/30'}`}>
+                <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${cfg.auto_erase_file ? 'left-5' : 'left-0.5'}`} />
               </button>
             </div>
           </div>

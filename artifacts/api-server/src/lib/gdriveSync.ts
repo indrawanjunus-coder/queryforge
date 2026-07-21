@@ -117,3 +117,9 @@ export async function getDriveItemMeta(auth: any, fileId: string): Promise<{ id:
   const res = await drive.files.get({ fileId, fields: "id,name", supportsAllDrives: true });
   return { id: res.data.id!, name: res.data.name! };
 }
+
+/** Permanently delete a file from Google Drive (moves to trash then deletes). */
+export async function deleteGDriveFile(auth: any, fileId: string): Promise<void> {
+  const drive = google.drive({ version: "v3", auth });
+  await drive.files.delete({ fileId, supportsAllDrives: true });
+}

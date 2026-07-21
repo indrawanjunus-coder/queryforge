@@ -156,6 +156,11 @@ export async function initFolderSync(): Promise<void> {
       ADD COLUMN IF NOT EXISTS source_type      TEXT NOT NULL DEFAULT 'local',
       ADD COLUMN IF NOT EXISTS gdrive_folder_id TEXT
   `);
+  // Add auto-erase file column (safe to re-run)
+  await pool.query(`
+    ALTER TABLE table_sync_config
+      ADD COLUMN IF NOT EXISTS auto_erase_file BOOLEAN NOT NULL DEFAULT false
+  `);
   // Create Google Drive settings table (safe to re-run)
   await pool.query(`
     CREATE TABLE IF NOT EXISTS gdrive_settings (
@@ -248,7 +253,7 @@ export function startScheduler(
 
     // Step 2: claim folders that are still due (overdue ≤ 1 interval, or
     // next_sync_at IS NULL meaning never scheduled yet).
-    const claimed = await pool.query<{ table_name: string; sync_mode: string; folder_path: string | null; source_type: string | null; gdrive_folder_id: string | null }>(
+    const claimed = await pool.query<{ table_name: string; sync_mode: string; folder_path: string | null; source_type: string | null; gdrive_folder_id: string | null; auto_erase_file: boolean }>(
       `UPDATE table_sync_config
        SET next_sync_at = NOW() + (cron_interval_minutes * INTERVAL '1 minute'),
            updated_at   = NOW()
@@ -256,7 +261,7 @@ export function startScheduler(
          AND cron_enabled          = true
          AND cron_interval_minutes > 0
          AND (next_sync_at IS NULL OR next_sync_at <= NOW())
-       RETURNING table_name, sync_mode, folder_path, source_type, gdrive_folder_id`
+       RETURNING table_name, sync_mode, folder_path, source_type, gdrive_folder_id, auto_erase_file`
     );
 
     // Step 3: sync claimed folders one-by-one with a stagger delay between them
@@ -269,7 +274,7 @@ export function startScheduler(
       let result: Awaited<ReturnType<typeof syncTableFromFolder>>;
       try {
         result = await withTimeout(
-          syncTableFromFolder(row.table_name, mode, row.folder_path, row.source_type, row.gdrive_folder_id),
+          syncTableFromFolder(row.table_name, mode, row.folder_path, row.source_type, row.gdrive_folder_id, row.auto_erase_file),
           FOLDER_SYNC_TIMEOUT_MS,
           row.table_name
         );
@@ -292,7 +297,7 @@ export function startScheduler(
   async function regularTick() {
     // Atomically claim all due rows in one statement — no second tick can
     // claim the same rows because next_sync_at is already advanced.
-    const claimed = await pool.query<{ table_name: string; sync_mode: string; folder_path: string | null; source_type: string | null; gdrive_folder_id: string | null }>(
+    const claimed = await pool.query<{ table_name: string; sync_mode: string; folder_path: string | null; source_type: string | null; gdrive_folder_id: string | null; auto_erase_file: boolean }>(
       `UPDATE table_sync_config
        SET next_sync_at = NOW() + (cron_interval_minutes * INTERVAL '1 minute'),
            updated_at   = NOW()
@@ -300,7 +305,7 @@ export function startScheduler(
          AND cron_enabled          = true
          AND cron_interval_minutes > 0
          AND (next_sync_at IS NULL OR next_sync_at <= NOW())
-       RETURNING table_name, sync_mode, folder_path, source_type, gdrive_folder_id`
+       RETURNING table_name, sync_mode, folder_path, source_type, gdrive_folder_id, auto_erase_file`
     );
 
     for (const row of claimed.rows) {
@@ -308,7 +313,7 @@ export function startScheduler(
       let result: Awaited<ReturnType<typeof syncTableFromFolder>>;
       try {
         result = await withTimeout(
-          syncTableFromFolder(row.table_name, mode, row.folder_path, row.source_type, row.gdrive_folder_id),
+          syncTableFromFolder(row.table_name, mode, row.folder_path, row.source_type, row.gdrive_folder_id, row.auto_erase_file),
           FOLDER_SYNC_TIMEOUT_MS,
           row.table_name
         );
@@ -438,9 +443,12 @@ export async function syncTableFromFolder(
   folderPath?: string | null,
   sourceType?: string | null,
   gdriveFolderId?: string | null,
-): Promise<{ ok: boolean; inserted: number; deleted?: number; file: string; error?: string }> {
+  autoEraseFile?: boolean,
+): Promise<{ ok: boolean; inserted: number; deleted?: number; file: string; error?: string; erased?: boolean }> {
   let buf: Buffer;
   let latestName: string;
+  // Track info needed for post-sync erasure
+  let eraseCtx: { kind: "local"; filePath: string } | { kind: "gdrive"; auth: any; fileId: string } | null = null;
 
   if (sourceType === "gdrive") {
     try {
@@ -453,6 +461,7 @@ export async function syncTableFromFolder(
       const latest = gfiles[0];
       buf        = await downloadGDriveFile(auth, latest.id);
       latestName = latest.name;
+      if (autoEraseFile) eraseCtx = { kind: "gdrive", auth, fileId: latest.id };
     } catch (err: any) {
       return { ok: false, inserted: 0, file: "", error: "GDrive error: " + err.message };
     }
@@ -464,6 +473,7 @@ export async function syncTableFromFolder(
     const filePath = path.resolve(tableDir, latest.name);
     buf        = fs.readFileSync(filePath);
     latestName = latest.name;
+    if (autoEraseFile) eraseCtx = { kind: "local", filePath };
   }
 
   const { headers, rows } = parseFileBuffer(buf, latestName);
@@ -612,7 +622,27 @@ export async function syncTableFromFolder(
       [latestName, inserted, tableName]
     );
 
-    return { ok: true, inserted, deleted, file: latestName };
+    // Auto-erase file after successful sync if requested
+    let erased = false;
+    if (eraseCtx) {
+      try {
+        if (eraseCtx.kind === "local") {
+          if (fs.existsSync(eraseCtx.filePath)) {
+            fs.unlinkSync(eraseCtx.filePath);
+            erased = true;
+          }
+        } else {
+          const { deleteGDriveFile } = await import("./gdriveSync");
+          await deleteGDriveFile(eraseCtx.auth, eraseCtx.fileId);
+          erased = true;
+        }
+      } catch (eraseErr: any) {
+        // Erasure failure must not void a successful sync — just log
+        console.warn(`[folderSync] auto-erase failed for "${tableName}" (${latestName}):`, eraseErr.message);
+      }
+    }
+
+    return { ok: true, inserted, deleted, file: latestName, erased };
   } catch (err: any) {
     await client.query("ROLLBACK");
     return { ok: false, inserted: 0, file: latestName, error: err.message };

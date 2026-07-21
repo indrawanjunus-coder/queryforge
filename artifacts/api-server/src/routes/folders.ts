@@ -301,14 +301,14 @@ router.post("/:tableName/upload", requireAuth, adminOnly,
       });
 
       // Auto-sync if enabled
-      const cfgRow = await pool.query<{ sync_mode: string; auto_sync_on_upload: boolean; enabled: boolean; notify_on_sync: boolean; folder_path: string | null; source_type: string | null; gdrive_folder_id: string | null }>(
-        `SELECT sync_mode, auto_sync_on_upload, enabled, notify_on_sync, folder_path, source_type, gdrive_folder_id FROM table_sync_config WHERE table_name=$1`,
+      const cfgRow = await pool.query<{ sync_mode: string; auto_sync_on_upload: boolean; enabled: boolean; notify_on_sync: boolean; folder_path: string | null; source_type: string | null; gdrive_folder_id: string | null; auto_erase_file: boolean }>(
+        `SELECT sync_mode, auto_sync_on_upload, enabled, notify_on_sync, folder_path, source_type, gdrive_folder_id, auto_erase_file FROM table_sync_config WHERE table_name=$1`,
         [tbl]
       );
       let autoSync: object | null = null;
       if (cfgRow.rows[0]?.enabled && cfgRow.rows[0]?.auto_sync_on_upload) {
         const mode = (cfgRow.rows[0].sync_mode as "replace" | "append") ?? "replace";
-        const syncResult = await syncTableFromFolder(tbl, mode, cfgRow.rows[0].folder_path, cfgRow.rows[0].source_type, cfgRow.rows[0].gdrive_folder_id);
+        const syncResult = await syncTableFromFolder(tbl, mode, cfgRow.rows[0].folder_path, cfgRow.rows[0].source_type, cfgRow.rows[0].gdrive_folder_id, cfgRow.rows[0].auto_erase_file);
         autoSync = syncResult;
         // Always log auto-sync attempts — success and failure
         await logActivity({
@@ -418,7 +418,7 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
   } catch (err: any) {
     handleErr(res, err); return;
   }
-  const { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes, notify_on_sync, folder_path, column_mapping, source_type, gdrive_folder_id } = req.body ?? {};
+  const { enabled, sync_mode, auto_sync_on_upload, cron_enabled, cron_interval_minutes, notify_on_sync, folder_path, column_mapping, source_type, gdrive_folder_id, auto_erase_file } = req.body ?? {};
   // Whitelist sync_mode values
   if (sync_mode !== undefined && !["replace", "append"].includes(sync_mode)) {
     res.status(400).json({ error: "sync_mode harus 'replace' atau 'append'" }); return;
@@ -474,6 +474,7 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
            column_mapping=$9,
            source_type=$10,
            gdrive_folder_id=$11,
+           auto_erase_file=$12,
            updated_at=NOW()
        WHERE table_name=$6`,
       [
@@ -483,11 +484,12 @@ router.put("/:tableName/config", requireAuth, adminOnly, async (req, res) => {
         cronOn,
         intervalMinutes,
         tbl,
-        notify_on_sync !== undefined ? Boolean(notify_on_sync) : false,
+        notify_on_sync     !== undefined ? Boolean(notify_on_sync)     : false,
         effectiveFolderPath,
         JSON.stringify(effectiveMapping),
         effectiveSourceType,
         effectiveGdriveFolderId,
+        auto_erase_file    !== undefined ? Boolean(auto_erase_file)    : false,
       ]
     );
     await logActivity({
@@ -506,15 +508,15 @@ router.post("/:tableName/sync", requireAuth, adminOnly, async (req, res) => {
   const tbl = str(req.params.tableName);
   try {
     assertTableName(tbl);
-    const cfgRow = await pool.query<{ sync_mode: string; notify_on_sync: boolean; folder_path: string | null; source_type: string | null; gdrive_folder_id: string | null }>(
-      `SELECT sync_mode, notify_on_sync, folder_path, source_type, gdrive_folder_id FROM table_sync_config WHERE table_name=$1`,
+    const cfgRow = await pool.query<{ sync_mode: string; notify_on_sync: boolean; folder_path: string | null; source_type: string | null; gdrive_folder_id: string | null; auto_erase_file: boolean }>(
+      `SELECT sync_mode, notify_on_sync, folder_path, source_type, gdrive_folder_id, auto_erase_file FROM table_sync_config WHERE table_name=$1`,
       [tbl]
     );
     if (!cfgRow.rows[0]) {
       res.status(404).json({ error: "Folder belum diaktifkan" }); return;
     }
     const mode   = (cfgRow.rows[0].sync_mode as "replace" | "append") ?? "replace";
-    const result = await syncTableFromFolder(tbl, mode, cfgRow.rows[0].folder_path, cfgRow.rows[0].source_type, cfgRow.rows[0].gdrive_folder_id);
+    const result = await syncTableFromFolder(tbl, mode, cfgRow.rows[0].folder_path, cfgRow.rows[0].source_type, cfgRow.rows[0].gdrive_folder_id, cfgRow.rows[0].auto_erase_file);
 
     // Always log sync attempts — success and failure
     await logActivity({
