@@ -298,4 +298,71 @@ router.post("/hana/test", requireAuth, adminOnly, async (req, res) => {
   }
 });
 
+/* ── GET /settings/db-status ────────────────────────────────────────────── */
+router.get("/db-status", requireAuth, adminOnly, async (_req, res) => {
+  // ── PostgreSQL (main app DB) ───────────────────────────────────────────
+  let pg: Record<string, any> = { ok: false };
+  try {
+    const r = await pool.query(
+      `SELECT current_database() AS db_name,
+              version()          AS version,
+              inet_server_addr() AS server_addr,
+              inet_server_port() AS server_port`
+    );
+    const row = r.rows[0];
+    // Parse host from DATABASE_URL so we can show something meaningful
+    let urlHost = "";
+    try {
+      const u = new URL(process.env.DATABASE_URL ?? "");
+      urlHost = u.hostname;
+    } catch { /* ignore */ }
+
+    const addr = row.server_addr ?? urlHost ?? "localhost";
+    const isLocal =
+      addr === "127.0.0.1" ||
+      addr === "::1"       ||
+      addr === "localhost" ||
+      urlHost === "localhost" ||
+      urlHost === "127.0.0.1";
+
+    // Extract short version string e.g. "PostgreSQL 16.2"
+    const verMatch = (row.version as string).match(/PostgreSQL\s[\d.]+/i);
+    pg = {
+      ok:        true,
+      db_name:   row.db_name,
+      host:      addr || urlHost || "–",
+      port:      row.server_port,
+      version:   verMatch ? verMatch[0] : row.version,
+      location:  isLocal ? "local" : "remote",
+    };
+  } catch (err: any) {
+    pg = { ok: false, error: err.message };
+  }
+
+  // ── SAP HANA ──────────────────────────────────────────────────────────
+  let hana: Record<string, any> = { configured: false };
+  try {
+    await ensureHanaTable();
+    const r = await pool.query(
+      `SELECT host, port, username, database, encrypt, validate_cert, enabled,
+              (password <> '') AS has_password
+       FROM hana_settings LIMIT 1`
+    );
+    if (r.rows.length && r.rows[0].host) {
+      const h = r.rows[0];
+      hana = {
+        configured: true,
+        enabled:    h.enabled,
+        host:       h.host,
+        port:       h.port,
+        username:   h.username,
+        database:   h.database || null,
+        has_password: h.has_password,
+      };
+    }
+  } catch { /* table may not exist yet */ }
+
+  res.json({ pg, hana });
+});
+
 export default router;

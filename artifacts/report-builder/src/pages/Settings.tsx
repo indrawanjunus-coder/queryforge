@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   Settings as SettingsIcon, Mail, Save, TestTube2,
   Loader2, CheckCircle, XCircle, Eye, EyeOff, ToggleLeft, ToggleRight,
-  Cloud, Database,
+  Cloud, Database, RefreshCw, ServerCrash, Wifi, WifiOff,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
@@ -92,13 +92,30 @@ export default function Settings() {
   const [hanaTesting, setHanaTesting] = useState(false);
   const [hanaTestResult, setHanaTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
 
+  // DB Status state
+  const [dbStatus, setDbStatus] = useState<{
+    pg:   { ok: boolean; db_name?: string; host?: string; port?: number; version?: string; location?: string; error?: string };
+    hana: { configured: boolean; enabled?: boolean; host?: string; port?: number; username?: string; database?: string | null; has_password?: boolean };
+  } | null>(null);
+  const [dbStatusLoading, setDbStatusLoading] = useState(false);
+
+  const fetchDbStatus = useCallback(async () => {
+    setDbStatusLoading(true);
+    try {
+      const d = await api("GET", "/settings/db-status");
+      setDbStatus(d);
+    } catch { /* ignore */ }
+    finally { setDbStatusLoading(false); }
+  }, []);
+
   useEffect(() => {
     Promise.all([
       api("GET", "/settings/smtp").then(d => { if (d) setCfg(d); }).catch(() => {}),
       api("GET", "/settings/gdrive").then(d => { if (d) setGdCfg(d); }).catch(() => {}),
       api("GET", "/settings/hana").then(d => { if (d) setHanaCfg(d); }).catch(() => {}),
+      fetchDbStatus(),
     ]).finally(() => setLoading(false));
-  }, []);
+  }, [fetchDbStatus]);
 
   const set = (key: keyof SmtpConfig, val: any) => setCfg(p => ({ ...p, [key]: val }));
 
@@ -206,6 +223,106 @@ export default function Settings() {
 
       <div className="flex-1 overflow-y-auto">
         <div className="max-w-2xl mx-auto px-8 py-8 space-y-8">
+
+          {/* ── DB Status Card ─────────────────────────────────────────── */}
+          <div className="bg-card border border-border rounded-2xl shadow-sm overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-border bg-muted/20">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-blue-500/10 text-blue-600 flex items-center justify-center">
+                  <Database size={18} />
+                </div>
+                <div>
+                  <h2 className="font-bold text-base">Status Koneksi Database</h2>
+                  <p className="text-xs text-muted-foreground">Cek database yang sedang aktif digunakan</p>
+                </div>
+              </div>
+              <button onClick={fetchDbStatus} disabled={dbStatusLoading}
+                className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg bg-muted hover:bg-muted/80 text-muted-foreground transition-all disabled:opacity-50">
+                <RefreshCw size={13} className={dbStatusLoading ? "animate-spin" : ""} />
+                Refresh
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              {dbStatusLoading && !dbStatus ? (
+                <div className="flex justify-center py-6"><Loader2 className="animate-spin text-primary w-6 h-6" /></div>
+              ) : dbStatus ? (
+                <>
+                  {/* PostgreSQL row */}
+                  <div className={`flex items-start gap-4 p-4 rounded-xl border ${
+                    dbStatus.pg.ok ? "border-emerald-200 bg-emerald-50" : "border-red-200 bg-red-50"
+                  }`}>
+                    <div className={`mt-0.5 shrink-0 ${dbStatus.pg.ok ? "text-emerald-600" : "text-red-500"}`}>
+                      {dbStatus.pg.ok ? <CheckCircle size={20} /> : <ServerCrash size={20} />}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-semibold text-sm">PostgreSQL</span>
+                        <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
+                          dbStatus.pg.ok ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"
+                        }`}>
+                          {dbStatus.pg.ok ? (dbStatus.pg.location === "local" ? "🏠 Lokal" : "☁️ Remote / Cloud") : "Gagal"}
+                        </span>
+                        {dbStatus.pg.ok && <span className="text-xs text-muted-foreground">{dbStatus.pg.version}</span>}
+                      </div>
+                      {dbStatus.pg.ok ? (
+                        <div className="mt-1 text-xs text-muted-foreground space-y-0.5">
+                          <div><span className="font-medium text-foreground/70">Host:</span> {dbStatus.pg.host}{dbStatus.pg.port ? `:${dbStatus.pg.port}` : ""}</div>
+                          <div><span className="font-medium text-foreground/70">Database:</span> {dbStatus.pg.db_name}</div>
+                        </div>
+                      ) : (
+                        <p className="mt-1 text-xs text-red-600">{dbStatus.pg.error}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* HANA row */}
+                  <div className={`flex items-start gap-4 p-4 rounded-xl border ${
+                    !dbStatus.hana.configured
+                      ? "border-border bg-muted/30"
+                      : dbStatus.hana.enabled
+                        ? "border-blue-200 bg-blue-50"
+                        : "border-amber-200 bg-amber-50"
+                  }`}>
+                    <div className={`mt-0.5 shrink-0 ${
+                      !dbStatus.hana.configured ? "text-muted-foreground"
+                        : dbStatus.hana.enabled ? "text-blue-600" : "text-amber-500"
+                    }`}>
+                      {dbStatus.hana.enabled ? <Wifi size={20} /> : <WifiOff size={20} />}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-semibold text-sm">SAP HANA (AWS)</span>
+                        <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
+                          !dbStatus.hana.configured
+                            ? "bg-muted text-muted-foreground"
+                            : dbStatus.hana.enabled
+                              ? "bg-blue-100 text-blue-700"
+                              : "bg-amber-100 text-amber-700"
+                        }`}>
+                          {!dbStatus.hana.configured ? "Belum dikonfigurasi"
+                            : dbStatus.hana.enabled ? "☁️ Aktif" : "⚠️ Nonaktif"}
+                        </span>
+                      </div>
+                      {dbStatus.hana.configured && (
+                        <div className="mt-1 text-xs text-muted-foreground space-y-0.5">
+                          <div><span className="font-medium text-foreground/70">Host:</span> {dbStatus.hana.host}:{dbStatus.hana.port}</div>
+                          {dbStatus.hana.database && <div><span className="font-medium text-foreground/70">Tenant DB:</span> {dbStatus.hana.database}</div>}
+                          <div><span className="font-medium text-foreground/70">User:</span> {dbStatus.hana.username}</div>
+                          <div><span className="font-medium text-foreground/70">Password:</span> {dbStatus.hana.has_password ? "✅ Sudah diset" : "❌ Belum diset"}</div>
+                          {!dbStatus.hana.enabled && (
+                            <p className="text-amber-600 mt-1">Aktifkan koneksi di kartu SAP HANA di bawah agar dapat digunakan.</p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <p className="text-sm text-muted-foreground text-center py-4">Gagal mengambil status. Klik Refresh untuk coba lagi.</p>
+              )}
+            </div>
+          </div>
 
           {/* ── SMTP Card ──────────────────────────────────────────────── */}
           <div className="bg-card border border-border rounded-2xl shadow-sm overflow-hidden">
