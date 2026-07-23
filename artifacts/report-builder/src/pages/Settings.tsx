@@ -3,6 +3,7 @@ import {
   Settings as SettingsIcon, Mail, Save, TestTube2,
   Loader2, CheckCircle, XCircle, Eye, EyeOff, ToggleLeft, ToggleRight,
   Cloud, Database, RefreshCw, ServerCrash, Wifi, WifiOff,
+  HardDriveDownload, Github, AlertTriangle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
@@ -91,6 +92,22 @@ export default function Settings() {
   const [hanaSaving, setHanaSaving] = useState(false);
   const [hanaTesting, setHanaTesting] = useState(false);
   const [hanaTestResult, setHanaTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  // Backup state
+  const [backingUp, setBackingUp] = useState(false);
+  const [backupResult, setBackupResult] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  const handleBackup = async () => {
+    setBackingUp(true); setBackupResult(null);
+    try {
+      const r = await api("POST", "/settings/backup", {});
+      setBackupResult({ ok: true, msg: r.message });
+      toast.success(r.message);
+    } catch (e: any) {
+      setBackupResult({ ok: false, msg: e.message });
+      toast.error(e.message);
+    } finally { setBackingUp(false); }
+  };
 
   // DB Status state
   const [dbStatus, setDbStatus] = useState<{
@@ -223,6 +240,52 @@ export default function Settings() {
 
       <div className="flex-1 overflow-y-auto">
         <div className="max-w-2xl mx-auto px-8 py-8 space-y-8">
+
+          {/* ── Backup Card ────────────────────────────────────────────── */}
+          <div className="bg-card border border-border rounded-2xl shadow-sm overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-border bg-muted/20">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-violet-500/10 text-violet-600 flex items-center justify-center">
+                  <HardDriveDownload size={18} />
+                </div>
+                <div>
+                  <h2 className="font-bold text-base">Backup Database & Kode</h2>
+                  <p className="text-xs text-muted-foreground">pg_dump → commit → push ke GitHub</p>
+                </div>
+              </div>
+              <a href="https://github.com/indrawanjunus-coder/queryforge" target="_blank" rel="noopener noreferrer"
+                className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg bg-muted hover:bg-muted/80 text-muted-foreground transition-all">
+                <Github size={13} /> Buka Repo
+              </a>
+            </div>
+            <div className="p-6 space-y-4">
+              <div className="rounded-xl border border-border bg-muted/30 p-4 text-sm space-y-1.5 text-muted-foreground">
+                <div className="flex gap-2"><span className="text-foreground font-medium min-w-[110px]">Repository:</span> indrawanjunus-coder/queryforge</div>
+                <div className="flex gap-2"><span className="text-foreground font-medium min-w-[110px]">Format dump:</span> Plain SQL (.sql), max 30 file</div>
+                <div className="flex gap-2"><span className="text-foreground font-medium min-w-[110px]">Folder backup:</span> <code className="text-xs bg-muted px-1.5 py-0.5 rounded">backups/</code></div>
+              </div>
+
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 flex gap-2 text-xs text-amber-700">
+                <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                <span>Untuk push otomatis ke GitHub, set secret <strong>GITHUB_TOKEN</strong> (GitHub Personal Access Token dengan izin <em>repo</em>). Tanpa token, dump tetap tersimpan lokal.</span>
+              </div>
+
+              <div className="flex items-center gap-3 pt-1">
+                <button onClick={handleBackup} disabled={backingUp}
+                  className="flex items-center gap-2 bg-violet-600 text-white px-5 py-2.5 rounded-lg font-semibold text-sm hover:bg-violet-700 disabled:opacity-60 transition-all shadow">
+                  {backingUp
+                    ? <><Loader2 size={15} className="animate-spin" />Memproses…</>
+                    : <><HardDriveDownload size={15} />Jalankan Backup Sekarang</>}
+                </button>
+                {backupResult && (
+                  <div className={`flex items-center gap-1.5 text-sm font-medium ${backupResult.ok ? "text-emerald-600" : "text-red-600"}`}>
+                    {backupResult.ok ? <CheckCircle size={15} /> : <XCircle size={15} />}
+                    {backupResult.msg}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
 
           {/* ── DB Status Card ─────────────────────────────────────────── */}
           <div className="bg-card border border-border rounded-2xl shadow-sm overflow-hidden">

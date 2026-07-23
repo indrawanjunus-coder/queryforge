@@ -298,6 +298,82 @@ router.post("/hana/test", requireAuth, adminOnly, async (req, res) => {
   }
 });
 
+/* ── POST /settings/backup ── pg_dump + git commit + push ───────────────── */
+router.post("/backup", requireAuth, adminOnly, async (req, res) => {
+  const { execSync } = await import("child_process");
+  const fs            = await import("fs");
+  const path          = await import("path");
+
+  const repoRoot  = path.resolve("../../");                 // workspace root
+  const backupDir = path.join(repoRoot, "backups");
+  const timestamp = new Date().toISOString()
+    .replace(/T/, "_").replace(/:/g, "-").slice(0, 19);
+  const filename  = `db-${timestamp}.sql`;
+  const filepath  = path.join(backupDir, filename);
+
+  try {
+    // ── 1. pg_dump ──────────────────────────────────────────
+    fs.mkdirSync(backupDir, { recursive: true });
+    execSync(
+      `pg_dump "$DATABASE_URL" --no-password --format=plain --encoding=UTF8 --file="${filepath}"`,
+      { env: { ...process.env }, stdio: "pipe" }
+    );
+    const stat = fs.statSync(filepath);
+    const sizeMB = (stat.size / 1024 / 1024).toFixed(2);
+
+    // ── 2. Prune: keep last 30 backups ──────────────────────
+    const files = fs.readdirSync(backupDir)
+      .filter(f => f.startsWith("db-") && f.endsWith(".sql"))
+      .sort().reverse();
+    for (const old of files.slice(30)) {
+      fs.unlinkSync(path.join(backupDir, old));
+    }
+
+    // ── 3. git commit ───────────────────────────────────────
+    execSync(`git -C "${repoRoot}" config user.email "backup@queryforge.local"`, { stdio: "pipe" });
+    execSync(`git -C "${repoRoot}" config user.name "QueryForge Backup"`,        { stdio: "pipe" });
+    execSync(`git -C "${repoRoot}" add backups/`,                                { stdio: "pipe" });
+
+    let committed = false;
+    try {
+      execSync(`git -C "${repoRoot}" commit -m "backup: ${filename}"`, { stdio: "pipe" });
+      committed = true;
+    } catch {
+      // Nothing new to commit — that's fine
+    }
+
+    // ── 4. git push (needs GITHUB_TOKEN) ────────────────────
+    let pushed = false;
+    const token = process.env.GITHUB_TOKEN;
+    if (token && committed) {
+      const remoteUrl =
+        `https://indrawanjunus-coder:${token}@github.com/indrawanjunus-coder/queryforge.git`;
+      execSync(`git -C "${repoRoot}" push "${remoteUrl}" HEAD:main`, { stdio: "pipe" });
+      pushed = true;
+    }
+
+    await logActivity({
+      req, action: "DB_BACKUP", category: "settings",
+      details: { filename, sizeMB, committed, pushed },
+    });
+
+    res.json({
+      ok: true,
+      filename,
+      sizeMB,
+      committed,
+      pushed,
+      message: pushed
+        ? `Backup ${filename} (${sizeMB} MB) berhasil di-push ke GitHub`
+        : committed
+          ? `Backup ${filename} (${sizeMB} MB) tersimpan lokal — GITHUB_TOKEN belum diset, push dilewati`
+          : `Backup ${filename} (${sizeMB} MB) tersimpan — tidak ada perubahan untuk di-commit`,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: `Backup gagal: ${err.message}` });
+  }
+});
+
 /* ── GET /settings/db-status ────────────────────────────────────────────── */
 router.get("/db-status", requireAuth, adminOnly, async (_req, res) => {
   // ── PostgreSQL (main app DB) ───────────────────────────────────────────
