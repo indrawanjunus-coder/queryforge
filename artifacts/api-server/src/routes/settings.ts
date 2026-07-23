@@ -305,7 +305,7 @@ router.post("/backup", requireAuth, adminOnly, async (req, res) => {
   const path          = await import("path");
 
   const repoRoot  = path.resolve("../../");                 // workspace root
-  const backupDir = path.join(repoRoot, "backups");
+  const backupDir = path.join(repoRoot, "backup");
   const timestamp = new Date().toISOString()
     .replace(/T/, "_").replace(/:/g, "-").slice(0, 19);
   const filename  = `db-${timestamp}.sql`;
@@ -332,7 +332,7 @@ router.post("/backup", requireAuth, adminOnly, async (req, res) => {
     // ── 3. git commit ───────────────────────────────────────
     execSync(`git -C "${repoRoot}" config user.email "backup@queryforge.local"`, { stdio: "pipe" });
     execSync(`git -C "${repoRoot}" config user.name "QueryForge Backup"`,        { stdio: "pipe" });
-    execSync(`git -C "${repoRoot}" add backups/`,                                { stdio: "pipe" });
+    execSync(`git -C "${repoRoot}" add backup/`,                                 { stdio: "pipe" });
 
     let committed = false;
     try {

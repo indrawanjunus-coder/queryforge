@@ -49,5 +49,5 @@ Thumbs.db
 .local/
 
 # Keep backup SQL files tracked
-!backups/
-!backups/**
+!backup/
+!backup/**

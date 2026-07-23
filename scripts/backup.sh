@@ -7,7 +7,7 @@
 set -e
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BACKUP_DIR="$REPO_ROOT/backups"
+BACKUP_DIR="$REPO_ROOT/backup"
 TIMESTAMP="$(date +%Y-%m-%d_%H-%M-%S)"
 FILENAME="db-$TIMESTAMP.sql"
 FILEPATH="$BACKUP_DIR/$FILENAME"
@@ -34,7 +34,7 @@ cd "$REPO_ROOT"
 git config user.email "backup@queryforge.local" 2>/dev/null || true
 git config user.name  "QueryForge Backup" 2>/dev/null || true
 
-git add backups/
+git add backup/
 
 if git diff --cached --quiet; then
   echo "ℹ️  Tidak ada perubahan untuk di-commit"

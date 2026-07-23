@@ -262,7 +262,7 @@ export default function Settings() {
               <div className="rounded-xl border border-border bg-muted/30 p-4 text-sm space-y-1.5 text-muted-foreground">
                 <div className="flex gap-2"><span className="text-foreground font-medium min-w-[110px]">Repository:</span> indrawanjunus-coder/queryforge</div>
                 <div className="flex gap-2"><span className="text-foreground font-medium min-w-[110px]">Format dump:</span> Plain SQL (.sql), max 30 file</div>
-                <div className="flex gap-2"><span className="text-foreground font-medium min-w-[110px]">Folder backup:</span> <code className="text-xs bg-muted px-1.5 py-0.5 rounded">backups/</code></div>
+                <div className="flex gap-2"><span className="text-foreground font-medium min-w-[110px]">Folder backup:</span> <code className="text-xs bg-muted px-1.5 py-0.5 rounded">backup/</code></div>
               </div>
 
               <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 flex gap-2 text-xs text-amber-700">
