@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import {
   Settings as SettingsIcon, Mail, Save, TestTube2,
   Loader2, CheckCircle, XCircle, Eye, EyeOff, ToggleLeft, ToggleRight,
-  Cloud,
+  Cloud, Database,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
@@ -19,6 +19,12 @@ interface GDriveConfig {
   root_folder_id: string;
   enabled: boolean;
   has_credentials: boolean;
+}
+
+interface HanaConfig {
+  host: string; port: number; username: string;
+  database: string; encrypt: boolean; validate_cert: boolean;
+  enabled: boolean; has_password: boolean;
 }
 
 async function api(method: string, path: string, body?: any) {
@@ -75,10 +81,22 @@ export default function Settings() {
   const [gdTestResult, setGdTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [showGdJson, setShowGdJson] = useState(false);
 
+  // SAP HANA state
+  const [hanaCfg, setHanaCfg] = useState<HanaConfig>({
+    host: "", port: 30015, username: "", database: "",
+    encrypt: true, validate_cert: false, enabled: false, has_password: false,
+  });
+  const [hanaPassword, setHanaPassword] = useState("");
+  const [showHanaPwd, setShowHanaPwd] = useState(false);
+  const [hanaSaving, setHanaSaving] = useState(false);
+  const [hanaTesting, setHanaTesting] = useState(false);
+  const [hanaTestResult, setHanaTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
+
   useEffect(() => {
     Promise.all([
       api("GET", "/settings/smtp").then(d => { if (d) setCfg(d); }).catch(() => {}),
       api("GET", "/settings/gdrive").then(d => { if (d) setGdCfg(d); }).catch(() => {}),
+      api("GET", "/settings/hana").then(d => { if (d) setHanaCfg(d); }).catch(() => {}),
     ]).finally(() => setLoading(false));
   }, []);
 
@@ -139,6 +157,35 @@ export default function Settings() {
       setTestResult({ ok: false, msg: e.message });
       toast.error(e.message);
     } finally { setTesting(false); }
+  };
+
+  const handleHanaSave = async () => {
+    setHanaSaving(true);
+    try {
+      await api("PUT", "/settings/hana", {
+        host: hanaCfg.host, port: hanaCfg.port, username: hanaCfg.username,
+        database: hanaCfg.database, encrypt: hanaCfg.encrypt,
+        validateCert: hanaCfg.validate_cert, enabled: hanaCfg.enabled,
+        ...(hanaPassword.trim() ? { password: hanaPassword.trim() } : {}),
+      });
+      toast.success("Pengaturan SAP HANA disimpan");
+      setHanaPassword("");
+      setHanaCfg(p => ({ ...p, has_password: p.has_password || hanaPassword.trim().length > 0 }));
+      setHanaTestResult(null);
+    } catch (e: any) { toast.error(e.message); }
+    finally { setHanaSaving(false); }
+  };
+
+  const handleHanaTest = async () => {
+    setHanaTesting(true); setHanaTestResult(null);
+    try {
+      const r = await api("POST", "/settings/hana/test", {});
+      setHanaTestResult({ ok: true, msg: r.message });
+      toast.success(r.message);
+    } catch (e: any) {
+      setHanaTestResult({ ok: false, msg: e.message });
+      toast.error(e.message);
+    } finally { setHanaTesting(false); }
   };
 
   if (user?.role !== "Admin") return (
@@ -339,6 +386,125 @@ export default function Settings() {
                 }`}>
                   {gdTestResult.ok ? <CheckCircle size={16} /> : <XCircle size={16} />}
                   {gdTestResult.msg}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* ── SAP HANA Card ─────────────────────────────────────────── */}
+          <div className="bg-card border border-border rounded-2xl shadow-sm overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-border bg-muted/20">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-orange-100 text-orange-600 flex items-center justify-center">
+                  <Database size={18} />
+                </div>
+                <div>
+                  <h2 className="font-bold text-base">SAP HANA (AWS)</h2>
+                  <p className="text-xs text-muted-foreground">Koneksi ke database SAP HANA di AWS</p>
+                </div>
+              </div>
+              <button onClick={() => setHanaCfg(p => ({ ...p, enabled: !p.enabled }))}
+                className={`flex items-center gap-2 text-sm font-semibold px-3 py-1.5 rounded-lg transition-all ${
+                  hanaCfg.enabled ? "bg-orange-100 text-orange-700" : "bg-muted text-muted-foreground"
+                }`}>
+                {hanaCfg.enabled ? <><ToggleRight size={18} /> Aktif</> : <><ToggleLeft size={18} /> Nonaktif</>}
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5">
+              {/* Status */}
+              {hanaCfg.has_password ? (
+                <div className="flex items-center gap-2 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm">
+                  <CheckCircle size={15} /> Kredensial sudah tersimpan — isi password baru untuk mengganti
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-700 text-sm">
+                  <XCircle size={15} /> Belum dikonfigurasi — isi semua field lalu simpan
+                </div>
+              )}
+
+              {/* Host + Port */}
+              <div className="grid grid-cols-3 gap-4">
+                <div className="col-span-2">
+                  <InputField label="Host / IP Address" value={hanaCfg.host}
+                    onChange={v => setHanaCfg(p => ({ ...p, host: v }))}
+                    placeholder="hana-instance.us-east-1.rds.amazonaws.com" />
+                </div>
+                <InputField label="Port" value={hanaCfg.port}
+                  onChange={v => setHanaCfg(p => ({ ...p, port: parseInt(v) || 30015 }))}
+                  hint="Default: 30015" placeholder="30015" />
+              </div>
+
+              {/* Username */}
+              <InputField label="Username" value={hanaCfg.username}
+                onChange={v => setHanaCfg(p => ({ ...p, username: v }))}
+                placeholder="SYSTEM" />
+
+              {/* Password */}
+              <div>
+                <label className="text-sm font-semibold mb-1.5 block">
+                  Password {hanaCfg.has_password && <span className="text-xs font-normal text-muted-foreground ml-1">(sudah tersimpan — kosongkan untuk tetap pakai yang lama)</span>}
+                </label>
+                <div className="relative">
+                  <input type={showHanaPwd ? "text" : "password"} value={hanaPassword}
+                    onChange={e => setHanaPassword(e.target.value)}
+                    placeholder={hanaCfg.has_password ? "••••••••" : "Masukkan password"}
+                    className="w-full px-3 py-2 pr-10 border border-border rounded-lg text-sm bg-background focus:outline-none focus:ring-2 focus:ring-primary/40" />
+                  <button type="button" onClick={() => setShowHanaPwd(p => !p)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+                    {showHanaPwd ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                </div>
+              </div>
+
+              {/* Database (tenant) */}
+              <InputField label="Nama Database / Tenant (opsional)" value={hanaCfg.database}
+                onChange={v => setHanaCfg(p => ({ ...p, database: v }))}
+                placeholder="HXE atau nama tenant — kosongkan untuk system DB"
+                hint="Untuk SAP HANA MDC (Multiple Database Containers) di AWS RDS/EC2." />
+
+              {/* Toggles: encrypt + validate_cert */}
+              <div className="grid grid-cols-2 gap-4">
+                <label className="flex items-center gap-3 cursor-pointer select-none p-3 rounded-lg border border-border bg-muted/30">
+                  <div onClick={() => setHanaCfg(p => ({ ...p, encrypt: !p.encrypt }))}
+                    className={`w-10 h-6 rounded-full transition-colors relative shrink-0 ${hanaCfg.encrypt ? "bg-primary" : "bg-muted-foreground/30"}`}>
+                    <div className={`absolute top-1 w-4 h-4 rounded-full bg-white shadow transition-all ${hanaCfg.encrypt ? "left-5" : "left-1"}`} />
+                  </div>
+                  <div>
+                    <p className="text-sm font-medium">Enkripsi TLS/SSL</p>
+                    <p className="text-xs text-muted-foreground">Enkripsi koneksi ke HANA</p>
+                  </div>
+                </label>
+                <label className="flex items-center gap-3 cursor-pointer select-none p-3 rounded-lg border border-border bg-muted/30">
+                  <div onClick={() => setHanaCfg(p => ({ ...p, validate_cert: !p.validate_cert }))}
+                    className={`w-10 h-6 rounded-full transition-colors relative shrink-0 ${hanaCfg.validate_cert ? "bg-primary" : "bg-muted-foreground/30"}`}>
+                    <div className={`absolute top-1 w-4 h-4 rounded-full bg-white shadow transition-all ${hanaCfg.validate_cert ? "left-5" : "left-1"}`} />
+                  </div>
+                  <div>
+                    <p className="text-sm font-medium">Validasi Sertifikat</p>
+                    <p className="text-xs text-muted-foreground">Nonaktifkan untuk self-signed cert</p>
+                  </div>
+                </label>
+              </div>
+
+              {/* Actions */}
+              <div className="flex items-center justify-between pt-2 border-t border-border">
+                <button onClick={handleHanaTest} disabled={hanaTesting || !hanaCfg.has_password}
+                  className="flex items-center gap-2 px-4 py-2.5 border border-orange-300 bg-orange-50 text-orange-800 rounded-lg font-semibold text-sm hover:bg-orange-100 disabled:opacity-60 transition-all">
+                  {hanaTesting ? <><Loader2 size={14} className="animate-spin" />Menguji…</> : <><TestTube2 size={14} />Test Koneksi</>}
+                </button>
+                <button onClick={handleHanaSave} disabled={hanaSaving}
+                  className="flex items-center gap-2 bg-primary text-primary-foreground px-5 py-2.5 rounded-lg font-semibold text-sm hover:bg-primary/90 disabled:opacity-60 transition-all shadow">
+                  {hanaSaving ? <><Loader2 size={15} className="animate-spin" />Menyimpan…</> : <><Save size={15} />Simpan</>}
+                </button>
+              </div>
+
+              {hanaTestResult && (
+                <div className={`flex items-center gap-2 p-3 rounded-lg text-sm font-medium ${
+                  hanaTestResult.ok ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-red-50 text-red-700 border border-red-200"
+                }`}>
+                  {hanaTestResult.ok ? <CheckCircle size={16} /> : <XCircle size={16} />}
+                  {hanaTestResult.msg}
                 </div>
               )}
             </div>

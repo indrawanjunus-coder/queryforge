@@ -7,6 +7,26 @@ import { logActivity } from "../lib/activityLogger";
 const router = Router();
 const adminOnly = requireRole("Admin");
 
+/* ── Ensure hana_settings table exists (idempotent) ─────────────────────── */
+async function ensureHanaTable() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS hana_settings (
+      id         SERIAL PRIMARY KEY,
+      host       TEXT NOT NULL DEFAULT '',
+      port       INTEGER NOT NULL DEFAULT 30015,
+      username   TEXT NOT NULL DEFAULT '',
+      password   TEXT NOT NULL DEFAULT '',
+      database   TEXT NOT NULL DEFAULT '',
+      encrypt    BOOLEAN NOT NULL DEFAULT true,
+      validate_cert BOOLEAN NOT NULL DEFAULT false,
+      enabled    BOOLEAN NOT NULL DEFAULT false,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_by INTEGER
+    )
+  `);
+}
+void ensureHanaTable();
+
 /* ── GET /settings/smtp ── returns config (never returns password) ───────── */
 router.get("/smtp", requireAuth, adminOnly, async (req, res) => {
   const r = await pool.query(
@@ -158,6 +178,123 @@ router.post("/gdrive/test", requireAuth, adminOnly, async (req, res) => {
     res.json({ ok: true, message: `Koneksi berhasil — ${folders.length} subfolder ditemukan di root folder` });
   } catch (err: any) {
     res.status(400).json({ error: `Koneksi gagal: ${err.message}` });
+  }
+});
+
+/* ── GET /settings/hana ─────────────────────────────────────────────────── */
+router.get("/hana", requireAuth, adminOnly, async (_req, res) => {
+  try {
+    await ensureHanaTable();
+    const r = await pool.query(
+      `SELECT id, host, port, username, database, encrypt, validate_cert, enabled, updated_at,
+              (password <> '') AS has_password
+       FROM hana_settings LIMIT 1`
+    );
+    res.json(r.rows[0] ?? null);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/* ── PUT /settings/hana ─────────────────────────────────────────────────── */
+router.put("/hana", requireAuth, adminOnly, async (req, res) => {
+  const {
+    host = "", port = 30015, username = "", password,
+    database = "", encrypt = true, validateCert = false, enabled = false,
+  } = req.body ?? {};
+
+  try {
+    await ensureHanaTable();
+    const existing = await pool.query("SELECT id FROM hana_settings LIMIT 1");
+    const params: (string | number | boolean)[] = [
+      (host as string).trim(), Number(port), (username as string).trim(),
+      (database as string).trim(), Boolean(encrypt), Boolean(validateCert),
+      Boolean(enabled), req.session.userId!,
+    ];
+
+    if (existing.rows.length) {
+      let pwdClause = "";
+      if (password && (password as string).trim()) {
+        pwdClause = ", password=$9";
+        params.push((password as string).trim());
+      }
+      await pool.query(
+        `UPDATE hana_settings
+         SET host=$1, port=$2, username=$3, database=$4, encrypt=$5,
+             validate_cert=$6, enabled=$7, updated_at=NOW(), updated_by=$8
+             ${pwdClause}
+         WHERE id=${existing.rows[0].id}`,
+        params
+      );
+    } else {
+      await pool.query(
+        `INSERT INTO hana_settings
+           (host, port, username, database, encrypt, validate_cert, enabled, updated_by, password)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [...params, (password as string | undefined)?.trim() ?? ""]
+      );
+    }
+
+    await logActivity({ req, action: "UPDATE_HANA_SETTINGS", category: "settings", entityType: "hana" });
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/* ── POST /settings/hana/test ───────────────────────────────────────────── */
+router.post("/hana/test", requireAuth, adminOnly, async (req, res) => {
+  try {
+    await ensureHanaTable();
+    const r = await pool.query("SELECT * FROM hana_settings LIMIT 1");
+    const cfg = r.rows[0];
+    if (!cfg || !cfg.host || !cfg.username) {
+      res.status(400).json({ error: "Konfigurasi HANA belum lengkap — isi Host dan Username" });
+      return;
+    }
+
+    const hdb = await import("hdb");
+    const client = (hdb as any).default
+      ? (hdb as any).default.createClient({
+          host:    cfg.host,
+          port:    Number(cfg.port),
+          user:    cfg.username,
+          password: cfg.password,
+          ...(cfg.database ? { databaseName: cfg.database } : {}),
+          encrypt: cfg.encrypt,
+          sslValidateCertificate: cfg.validate_cert,
+        })
+      : (hdb as any).createClient({
+          host:    cfg.host,
+          port:    Number(cfg.port),
+          user:    cfg.username,
+          password: cfg.password,
+          ...(cfg.database ? { databaseName: cfg.database } : {}),
+          encrypt: cfg.encrypt,
+          sslValidateCertificate: cfg.validate_cert,
+        });
+
+    await new Promise<void>((resolve, reject) => {
+      client.connect((err: any) => {
+        if (err) return reject(err);
+        resolve();
+      });
+    });
+
+    // Run a trivial HANA query to confirm session is live
+    const result: any = await new Promise((resolve, reject) => {
+      client.exec("SELECT 1 AS n FROM DUMMY", (err: any, rows: any) => {
+        if (err) return reject(err);
+        resolve(rows);
+      });
+    });
+
+    client.disconnect();
+    await logActivity({ req, action: "TEST_HANA", category: "settings", details: { result: "success" } });
+    res.json({ ok: true, message: `Koneksi ke SAP HANA berhasil (${cfg.host}:${cfg.port})` });
+  } catch (err: any) {
+    await logActivity({ req, action: "TEST_HANA", category: "settings", details: { result: "failed", error: err.message } });
+    res.status(400).json({ error: `Koneksi HANA gagal: ${err.message}` });
   }
 });
 
